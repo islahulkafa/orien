@@ -1,0 +1,37 @@
+use std::path::PathBuf;
+
+pub fn pick_music_folder() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Add Music Folder")
+        .pick_folder()
+}
+
+pub fn pick_m3u_import_file() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Import Playlist")
+        .add_filter("Playlists", &["m3u8", "m3u"])
+        .pick_file()
+}
+
+pub fn pick_m3u_export_file(default_name: &str) -> Option<PathBuf> {
+    let sanitized: String = default_name
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let file_name = if sanitized.trim().is_empty() {
+        "playlist.m3u8".to_string()
+    } else {
+        format!("{}.m3u8", sanitized.trim())
+    };
+    rfd::FileDialog::new()
+        .set_title("Export Playlist")
+        .set_file_name(&file_name)
+        .add_filter("M3U8 Playlist", &["m3u8"])
+        .save_file()
+}

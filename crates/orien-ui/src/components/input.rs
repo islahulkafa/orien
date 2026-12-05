@@ -1,0 +1,223 @@
+use crate::Theme;
+use gpui::{
+    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, SharedString, Styled, Window, div, px,
+};
+
+type ChangeCallback = Box<dyn Fn(&str, &mut Window, &mut App) + 'static>;
+type SubmitCallback = Box<dyn Fn(&str, &mut Window, &mut App) + 'static>;
+
+pub struct TextInput {
+    pub focus_handle: FocusHandle,
+    value: String,
+    cursor: usize,
+    placeholder: SharedString,
+    on_change: Option<ChangeCallback>,
+    on_submit: Option<SubmitCallback>,
+}
+
+impl TextInput {
+    pub fn new(cx: &mut Context<Self>, placeholder: impl Into<SharedString>) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+            value: String::new(),
+            cursor: 0,
+            placeholder: placeholder.into(),
+            on_change: None,
+            on_submit: None,
+        }
+    }
+
+    pub fn on_change(mut self, cb: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Box::new(cb));
+        self
+    }
+
+    pub fn on_submit(mut self, cb: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_submit = Some(Box::new(cb));
+        self
+    }
+
+    pub fn text(&self) -> &str {
+        &self.value
+    }
+
+    pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.value = text.into();
+        self.cursor = self.value.len();
+        cx.notify();
+    }
+
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.value.clear();
+        self.cursor = 0;
+        if let Some(ref cb) = self.on_change {
+            let val = self.value.clone();
+            cb(&val, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = ev.keystroke.key.as_str();
+        let mods = ev.keystroke.modifiers;
+        let mut changed = false;
+
+        if (mods.control || mods.platform) && key == "v" {
+            if let Some(item) = cx.read_from_clipboard()
+                && let Some(paste) = item.text()
+            {
+                let clean: String = paste.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+                self.value.insert_str(self.cursor, &clean);
+                self.cursor += clean.len();
+                changed = true;
+            }
+        } else if (mods.control || mods.platform) && key == "u" {
+            self.value.clear();
+            self.cursor = 0;
+            changed = true;
+        } else {
+            match key {
+                "backspace" => {
+                    if self.cursor > 0 {
+                        let prev = self.value[..self.cursor]
+                            .char_indices()
+                            .next_back()
+                            .map(|(i, _)| i)
+                            .unwrap_or(0);
+                        self.value.drain(prev..self.cursor);
+                        self.cursor = prev;
+                        changed = true;
+                    }
+                }
+                "delete" => {
+                    if self.cursor < self.value.len() {
+                        let next = self.value[self.cursor..]
+                            .char_indices()
+                            .nth(1)
+                            .map(|(i, _)| self.cursor + i)
+                            .unwrap_or(self.value.len());
+                        self.value.drain(self.cursor..next);
+                        changed = true;
+                    }
+                }
+                "left" => {
+                    if self.cursor > 0 {
+                        self.cursor = self.value[..self.cursor]
+                            .char_indices()
+                            .next_back()
+                            .map(|(i, _)| i)
+                            .unwrap_or(0);
+                    }
+                }
+                "right" => {
+                    if self.cursor < self.value.len() {
+                        self.cursor = self.value[self.cursor..]
+                            .char_indices()
+                            .nth(1)
+                            .map(|(i, _)| self.cursor + i)
+                            .unwrap_or(self.value.len());
+                    }
+                }
+                "home" => self.cursor = 0,
+                "end" => self.cursor = self.value.len(),
+                "enter" => {
+                    if let Some(ref cb) = self.on_submit {
+                        let val = self.value.clone();
+                        cb(&val, window, cx);
+                    }
+                }
+                _ => {
+                    if !mods.control
+                        && !mods.alt
+                        && !mods.platform
+                        && let Some(ref ch) = ev.keystroke.key_char
+                        && !ch.chars().any(char::is_control)
+                    {
+                        self.value.insert_str(self.cursor, ch);
+                        self.cursor += ch.len();
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        if changed && let Some(ref cb) = self.on_change {
+            let val = self.value.clone();
+            cb(&val, window, cx);
+        }
+        cx.notify();
+    }
+}
+
+impl Focusable for TextInput {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for TextInput {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx);
+        let focused = self.focus_handle.is_focused(window);
+        let border = if focused {
+            theme.accent_primary
+        } else {
+            theme.border_subtle
+        };
+
+        let before = self.value[..self.cursor].to_string();
+        let after = self.value[self.cursor..].to_string();
+
+        div()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                }),
+            )
+            .w_full()
+            .h(px(32.0))
+            .px(px(10.0))
+            .rounded(px(5.0))
+            .bg(theme.surface_base)
+            .border_1()
+            .border_color(border)
+            .flex()
+            .items_center()
+            .text_sm()
+            .text_color(theme.text_primary)
+            .overflow_hidden()
+            .child(if self.value.is_empty() && !focused {
+                div()
+                    .text_color(theme.text_muted)
+                    .child(self.placeholder.clone())
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .child(before)
+                    .when(focused, |el| {
+                        el.child(div().w(px(1.5)).h(px(15.0)).bg(theme.accent_primary))
+                    })
+                    .child(after)
+                    .into_any_element()
+            })
+    }
+}
+
+trait WhenExt: Sized {
+    fn when(self, condition: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if condition { f(self) } else { self }
+    }
+}
+
+impl<T> WhenExt for T {}
+
+pub fn create_text_input(cx: &mut App, placeholder: impl Into<SharedString>) -> Entity<TextInput> {
+    let placeholder = placeholder.into();
+    cx.new(|cx| TextInput::new(cx, placeholder))
+}

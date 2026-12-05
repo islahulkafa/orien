@@ -1,0 +1,25 @@
+[package]
+name = "orien-library"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+orien-core.workspace = true
+blake3.workspace = true
+crossbeam-channel.workspace = true
+image.workspace = true
+lofty.workspace = true
+notify.workspace = true
+rayon.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+walkdir.workspace = true

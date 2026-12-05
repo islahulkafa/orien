@@ -1,0 +1,60 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/orien-core",
+    "crates/orien-audio",
+    "crates/orien-library",
+    "crates/orien-platform",
+    "crates/orien-ui",
+    "crates/orien-app",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.90"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+orien-core = { path = "crates/orien-core" }
+orien-audio = { path = "crates/orien-audio" }
+orien-library = { path = "crates/orien-library" }
+orien-platform = { path = "crates/orien-platform" }
+orien-ui = { path = "crates/orien-ui" }
+
+# Pure GPUI pinned to verified Zed commit
+gpui = { git = "https://github.com/zed-industries/zed", rev = "2593960ff06b1f3e6ad5338b607400621e523d49" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "2593960ff06b1f3e6ad5338b607400621e523d49" }
+
+# Audio
+symphonia = { version = "0.6.1", features = ["all"] }
+cpal = "0.18.2"
+rtrb = "0.4.1"
+realfft = "3.5.1"
+rubato = "5.1.0"
+
+# Library & Storage
+rusqlite = { version = "0.43.0", features = ["bundled", "modern_sqlite"] }
+lofty = "0.25.5"
+notify = "9.0.0"
+walkdir = "2.5.1"
+rayon = "1.12.0"
+blake3 = "1.8.9"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+
+# Platform & Utilities
+audioadapter-buffers = "5.2.0"
+souvlaki = "0.9.3"
+rfd = "0.18.0"
+directories = "6.0.0"
+crossbeam-channel = "0.5.17"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "1.2.3"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+ureq = "3.5.2"

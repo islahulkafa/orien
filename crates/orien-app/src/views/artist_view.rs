@@ -1,0 +1,458 @@
+use crate::state::{AppState, Route};
+use gpui::{
+    App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, uniform_list,
+};
+use orien_core::ArtistId;
+use orien_library::ArtSize;
+use orien_ui::{Button, Icon, IconButton, Theme, format_duration_ms};
+
+pub fn render_artist_grid(
+    state: &AppState,
+    entity: &Entity<AppState>,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = Theme::get(cx);
+    let surface_base = theme.surface_base;
+    let surface_elevated = theme.surface_elevated;
+    let surface_hover = theme.surface_hover;
+    let border = theme.border_subtle;
+    let text_primary = theme.text_primary;
+    let text_muted = theme.text_muted;
+    let accent_muted = theme.accent_muted;
+    let accent_primary = theme.accent_primary;
+
+    let viewport_w: f32 = window.viewport_size().width.into();
+    let sidebar_w = 220.0;
+    let queue_w = if state.show_queue { 300.0 } else { 0.0 };
+    let avail_w = (viewport_w - sidebar_w - queue_w - 40.0).max(220.0);
+    let cols = ((avail_w / 195.0).floor() as usize).clamp(2, 8);
+
+    let artists = state.artists.clone();
+    let total_artists = artists.len();
+    let row_count = total_artists.div_ceil(cols);
+    let artwork = state.artwork.clone();
+    let entity_clone = entity.clone();
+
+    div()
+        .flex_1()
+        .h_full()
+        .bg(surface_base)
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(
+            div()
+                .px(px(20.0))
+                .py(px(14.0))
+                .border_b_1()
+                .border_color(border)
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(text_primary)
+                        .child("Artists"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(text_muted)
+                        .child(format!("{total_artists} artists")),
+                ),
+        )
+        .child(if artists.is_empty() {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(text_muted)
+                .child("No artists indexed yet.")
+                .into_any_element()
+        } else {
+            uniform_list("artist-grid", row_count, move |range, _win, _cx| {
+                range
+                    .map(|row_idx| {
+                        let start = row_idx * cols;
+                        let end = (start + cols).min(artists.len());
+                        let mut cards = Vec::with_capacity(cols);
+                        for (offset, art) in artists[start..end].iter().enumerate() {
+                            let i = start + offset;
+                            let art_id = art.id.clone();
+                            let e = entity_clone.clone();
+                            let art_path = art
+                                .art_hash
+                                .as_ref()
+                                .map(|h| artwork.path_for(h, ArtSize::Large))
+                                .filter(|p| p.exists());
+
+                            let name: SharedString = art.name.clone().into();
+                            let initials: SharedString = artist_initials(&art.name).into();
+                            let album_label = if art.album_count == 1 {
+                                "1 album".to_string()
+                            } else {
+                                format!("{} albums", art.album_count)
+                            };
+                            let track_label = if art.track_count == 1 {
+                                "1 track".to_string()
+                            } else {
+                                format!("{} tracks", art.track_count)
+                            };
+                            let meta: SharedString =
+                                format!("{album_label} · {track_label}").into();
+
+                            cards.push(
+                                div()
+                                    .id(("artist-card", i))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .p(px(14.0))
+                                    .rounded(px(6.0))
+                                    .bg(surface_elevated)
+                                    .border_1()
+                                    .border_color(border)
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(surface_hover))
+                                    .on_click(move |_, _, cx| {
+                                        e.update(cx, |s, cx| {
+                                            s.set_route(Route::ArtistDetail(art_id.clone()), cx);
+                                        });
+                                    })
+                                    .child(
+                                        div()
+                                            .w(px(112.0))
+                                            .h(px(112.0))
+                                            .rounded_full()
+                                            .bg(accent_muted)
+                                            .border_1()
+                                            .border_color(border)
+                                            .overflow_hidden()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(if let Some(p) = art_path {
+                                                img(p)
+                                                    .w_full()
+                                                    .h_full()
+                                                    .object_fit(gpui::ObjectFit::Cover)
+                                                    .into_any_element()
+                                            } else {
+                                                div()
+                                                    .text_2xl()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(accent_primary)
+                                                    .child(initials)
+                                                    .into_any_element()
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .text_center()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(text_primary)
+                                            .truncate()
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .text_center()
+                                            .text_xs()
+                                            .text_color(text_muted)
+                                            .truncate()
+                                            .child(meta),
+                                    )
+                                    .into_any_element(),
+                            );
+                        }
+                        while cards.len() < cols {
+                            cards.push(div().flex_1().min_w_0().into_any_element());
+                        }
+                        div()
+                            .w_full()
+                            .px(px(20.0))
+                            .py(px(8.0))
+                            .flex()
+                            .gap(px(14.0))
+                            .children(cards)
+                    })
+                    .collect()
+            })
+            .flex_1()
+            .into_any_element()
+        })
+}
+
+pub fn render_artist_detail(
+    state: &AppState,
+    entity: &Entity<AppState>,
+    artist_id: &ArtistId,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = Theme::get(cx);
+    let artist_opt = state.artists.iter().find(|a| &a.id == artist_id);
+    let name: SharedString = artist_opt
+        .map(|a| a.name.clone())
+        .unwrap_or_else(|| artist_id.0.clone())
+        .into();
+    let initials: SharedString = artist_initials(&artist_id.0).into();
+    let art_path = artist_opt
+        .and_then(|a| a.art_hash.as_ref())
+        .map(|h| state.artwork.path_for(h, ArtSize::Large))
+        .filter(|p| p.exists());
+
+    let stats: SharedString = if let Some(a) = artist_opt {
+        format!(
+            "{} albums · {} tracks · {}",
+            a.album_count,
+            a.track_count,
+            format_duration_ms(a.total_duration_ms)
+        )
+        .into()
+    } else {
+        "".into()
+    };
+
+    let tracks = state.artist_tracks.clone();
+    let play_tracks = tracks.clone();
+    let shuffle_tracks = tracks.clone();
+    let back_entity = entity.clone();
+    let play_entity = entity.clone();
+    let shuffle_entity = entity.clone();
+
+    let mut album_cards = Vec::new();
+    for (idx, alb) in state.artist_albums.iter().enumerate() {
+        let alb_id = alb.id.clone();
+        let e = entity.clone();
+        let alb_art = alb
+            .art_hash
+            .as_ref()
+            .map(|h| state.artwork.path_for(h, ArtSize::Large))
+            .filter(|p| p.exists());
+        let alb_title: SharedString = alb.title.clone().into();
+        let alb_meta: SharedString = match alb.year {
+            Some(y) => format!("{y} · {} tracks", alb.track_count),
+            None => format!("{} tracks", alb.track_count),
+        }
+        .into();
+
+        album_cards.push(
+            div()
+                .id(("artist-alb", idx))
+                .w(px(148.0))
+                .flex_shrink_0()
+                .p(px(8.0))
+                .rounded(px(6.0))
+                .bg(theme.surface_elevated)
+                .border_1()
+                .border_color(theme.border_subtle)
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.surface_hover))
+                .on_click(move |_, _, cx| {
+                    e.update(cx, |s, cx| {
+                        s.set_route(Route::AlbumDetail(alb_id.clone()), cx)
+                    });
+                })
+                .child(
+                    div()
+                        .w(px(130.0))
+                        .h(px(130.0))
+                        .rounded(px(4.0))
+                        .bg(theme.surface_base)
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(if let Some(p) = alb_art {
+                            img(p)
+                                .w_full()
+                                .h_full()
+                                .object_fit(gpui::ObjectFit::Cover)
+                                .into_any_element()
+                        } else {
+                            orien_ui::Icon::Albums
+                                .svg(28.0, theme.text_muted)
+                                .into_any_element()
+                        }),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_primary)
+                        .truncate()
+                        .child(alb_title),
+                )
+                .child(div().text_xs().text_color(theme.text_muted).child(alb_meta)),
+        );
+    }
+
+    div()
+        .flex_1()
+        .h_full()
+        .bg(theme.surface_base)
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(
+            div()
+                .px(px(20.0))
+                .py(px(16.0))
+                .border_b_1()
+                .border_color(theme.border_subtle)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(14.0))
+                        .child(
+                            IconButton::new("back-to-artists", Icon::ChevronLeft)
+                                .size(30.0)
+                                .icon_size(16.0)
+                                .on_click(move |_, _, cx| {
+                                    back_entity.update(cx, |s, cx| s.set_route(Route::Artists, cx));
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w(px(56.0))
+                                .h(px(56.0))
+                                .rounded_full()
+                                .bg(theme.accent_muted)
+                                .border_1()
+                                .border_color(theme.border_subtle)
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(if let Some(p) = art_path {
+                                    img(p)
+                                        .w_full()
+                                        .h_full()
+                                        .object_fit(gpui::ObjectFit::Cover)
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .text_base()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(theme.accent_primary)
+                                        .child(initials)
+                                        .into_any_element()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(theme.text_primary)
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.text_secondary)
+                                        .child(stats),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(Button::new("shuffle-artist-btn", "Shuffle").on_click(
+                            move |_, _, cx| {
+                                shuffle_entity.update(cx, |s, cx| {
+                                    s.shuffle_play_tracks(&shuffle_tracks, cx);
+                                });
+                            },
+                        ))
+                        .child(
+                            Button::new("play-artist-btn", "Play All")
+                                .primary(true)
+                                .on_click(move |_, _, cx| {
+                                    play_entity.update(cx, |s, cx| {
+                                        if !play_tracks.is_empty() {
+                                            s.play_tracks_at(&play_tracks, 0, cx);
+                                        }
+                                    });
+                                }),
+                        ),
+                ),
+        )
+        .when(!album_cards.is_empty(), |el| {
+            el.child(
+                div()
+                    .px(px(20.0))
+                    .py(px(12.0))
+                    .border_b_1()
+                    .border_color(theme.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text_muted)
+                            .child("Discography"),
+                    )
+                    .child(
+                        div()
+                            .id("artist-discography-strip")
+                            .w_full()
+                            .overflow_x_scroll()
+                            .flex()
+                            .gap(px(12.0))
+                            .children(album_cards),
+                    ),
+            )
+        })
+        .child(crate::views::track_table::render_track_table(
+            state, entity, &tracks, "Tracks", cx,
+        ))
+}
+
+fn artist_initials(name: &str) -> String {
+    let mut out = String::new();
+    for word in name.split_whitespace().take(2) {
+        if let Some(ch) = word.chars().next() {
+            out.push(ch.to_ascii_uppercase());
+        }
+    }
+    if out.is_empty() { "?".to_string() } else { out }
+}
+
+trait WhenExt: Sized {
+    fn when(self, condition: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if condition { f(self) } else { self }
+    }
+}
+
+impl<T> WhenExt for T {}
