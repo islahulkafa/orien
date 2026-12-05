@@ -10,14 +10,16 @@ use orien_core::{
     ReplayGainMode, SessionState, SignalPath, ThemeMode, Track, TrackId, WAVEFORM_BINS,
 };
 use orien_library::{
-    ArtSize, ArtworkCache, LibraryService, LibraryWatcher, PlaylistEntry, ScanProgress,
-    SearchResults, TrackSort, export_m3u8, import_m3u8, is_audio_file, probe_single_track,
-    resolve_lyrics_for_track, scan_library,
+    AlbumTagUpdate, ArtSize, ArtworkCache, ArtworkEdit, AudioFileDetails, LibraryService,
+    LibraryWatcher, PlaylistEntry, ScanProgress, SearchResults, TrackSort, TrackTagUpdate,
+    export_m3u8, import_m3u8, is_audio_file, probe_single_track, read_track_details,
+    resolve_lyrics_for_track, scan_library, write_album_batch_tags, write_replay_gain_tags,
+    write_track_tags,
 };
 use orien_platform::{
     AppPaths, IpcCommand, OsMediaBridge, OsMediaCommand, SingleInstanceGuard, SystemTrayBridge,
-    TrayCommand, apply_window_icon, pick_m3u_export_file, pick_m3u_import_file, pick_music_folder,
-    tray_channel,
+    TrayCommand, apply_window_icon, pick_artwork_image_file, pick_m3u_export_file,
+    pick_m3u_import_file, pick_music_folder, tray_channel,
 };
 use orien_ui::{TextInput, Theme, create_text_input};
 use std::collections::HashMap;
@@ -51,6 +53,37 @@ pub enum PlaylistModalState {
         track_ids: Vec<TrackId>,
         summary: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagEditorTab {
+    Tags,
+    StreamInfo,
+}
+
+#[derive(Debug, Clone)]
+pub enum TagEditorTarget {
+    Single(Box<Track>),
+    Album { tracks: Vec<Track> },
+}
+
+#[derive(Clone)]
+pub struct TagEditorState {
+    pub target: TagEditorTarget,
+    pub tab: TagEditorTab,
+    pub title: Entity<TextInput>,
+    pub artist: Entity<TextInput>,
+    pub album_artist: Entity<TextInput>,
+    pub album: Entity<TextInput>,
+    pub track_number: Entity<TextInput>,
+    pub disc_number: Entity<TextInput>,
+    pub year: Entity<TextInput>,
+    pub genre: Entity<TextInput>,
+    pub artwork_edit: ArtworkEdit,
+    pub preview_art_path: Option<PathBuf>,
+    pub details: Option<AudioFileDetails>,
+    pub status_msg: Option<String>,
+    pub saving: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -148,6 +181,7 @@ pub struct AppState {
     pub playlist_modal: Option<PlaylistModalState>,
     pub playlist_modal_input: Entity<TextInput>,
     pub playlist_status_notice: Option<String>,
+    pub tag_editor: Option<TagEditorState>,
     pub palette_results: SearchResults,
     pub palette_selected_index: usize,
     _search_task: Option<Task<()>>,
@@ -273,6 +307,7 @@ impl AppState {
             playlist_modal: None,
             playlist_modal_input,
             playlist_status_notice: None,
+            tag_editor: None,
             palette_results: SearchResults::default(),
             palette_selected_index: 0,
             _search_task: None,
@@ -620,7 +655,7 @@ impl AppState {
 
     pub fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_fullscreen = !self.is_fullscreen;
-        window.toggle_fullscreen();
+        window.defer(cx, |win, _| win.toggle_fullscreen());
         cx.notify();
     }
 
@@ -1494,7 +1529,7 @@ impl AppState {
         }
         if self.is_fullscreen {
             self.is_fullscreen = false;
-            window.toggle_fullscreen();
+            window.defer(cx, |win, _| win.toggle_fullscreen());
         }
         self.mini_player_active = true;
 
@@ -1796,9 +1831,16 @@ impl AppState {
     }
 
     pub fn import_m3u_dialog(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = pick_m3u_import_file() {
-            self.import_m3u_path(path, cx);
-        }
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { pick_m3u_import_file() })
+                .await;
+            if let Some(path) = picked {
+                let _ = this.update(cx, |s, cx| s.import_m3u_path(path, cx));
+            }
+        })
+        .detach();
     }
 
     pub fn import_m3u_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -1834,9 +1876,6 @@ impl AppState {
             .find(|p| p.id == id)
             .map(|p| p.name.clone())
             .unwrap_or_else(|| "Playlist".to_string());
-        let Some(dest) = pick_m3u_export_file(&name) else {
-            return;
-        };
         let tracks: Vec<Track> = if self.route == Route::PlaylistDetail(id) {
             self.playlist_detail_tracks
                 .iter()
@@ -1848,10 +1887,387 @@ impl AppState {
                 .map(|entries| entries.into_iter().map(|e| e.track).collect())
                 .unwrap_or_default()
         };
-        if export_m3u8(&name, &tracks, &dest).is_ok() {
-            self.playlist_status_notice = Some(format!("Exported {} tracks", tracks.len()));
+        cx.spawn(async move |this, cx| {
+            let dialog_name = name.clone();
+            let picked = cx
+                .background_executor()
+                .spawn(async move { pick_m3u_export_file(&dialog_name) })
+                .await;
+            if let Some(dest) = picked {
+                let count = tracks.len();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { export_m3u8(&name, &tracks, &dest) })
+                    .await;
+                if res.is_ok() {
+                    let _ = this.update(cx, |s, cx| {
+                        s.playlist_status_notice = Some(format!("Exported {count} tracks"));
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn open_track_tag_editor(
+        &mut self,
+        track: Track,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title_in = create_text_input(cx, "Track title");
+        let artist_in = create_text_input(cx, "Artist");
+        let album_artist_in = create_text_input(cx, "Album artist");
+        let album_in = create_text_input(cx, "Album");
+        let track_num_in = create_text_input(cx, "Track #");
+        let disc_num_in = create_text_input(cx, "Disc #");
+        let year_in = create_text_input(cx, "Year");
+        let genre_in = create_text_input(cx, "Genre");
+
+        title_in.update(cx, |i, cx| i.set_text(track.title.clone(), cx));
+        artist_in.update(cx, |i, cx| i.set_text(track.artist.clone(), cx));
+        album_artist_in.update(cx, |i, cx| i.set_text(track.album_artist.clone(), cx));
+        album_in.update(cx, |i, cx| i.set_text(track.album.clone(), cx));
+        if let Some(n) = track.track_number {
+            track_num_in.update(cx, |i, cx| i.set_text(n.to_string(), cx));
+        }
+        if let Some(d) = track.disc_number {
+            disc_num_in.update(cx, |i, cx| i.set_text(d.to_string(), cx));
+        }
+        if let Some(y) = track.year {
+            year_in.update(cx, |i, cx| i.set_text(y.to_string(), cx));
+        }
+        if let Some(ref g) = track.genre {
+            genre_in.update(cx, |i, cx| i.set_text(g.clone(), cx));
+        }
+
+        let fh = title_in.read(cx).focus_handle.clone();
+        fh.focus(window, cx);
+
+        let preview_art_path = self.artwork_path_for(&track, ArtSize::Large);
+        let details = read_track_details(&track).ok();
+
+        self.tag_editor = Some(TagEditorState {
+            target: TagEditorTarget::Single(Box::new(track)),
+            tab: TagEditorTab::Tags,
+            title: title_in,
+            artist: artist_in,
+            album_artist: album_artist_in,
+            album: album_in,
+            track_number: track_num_in,
+            disc_number: disc_num_in,
+            year: year_in,
+            genre: genre_in,
+            artwork_edit: ArtworkEdit::Keep,
+            preview_art_path,
+            details,
+            status_msg: None,
+            saving: false,
+        });
+        cx.notify();
+    }
+
+    pub fn open_album_tag_editor(
+        &mut self,
+        tracks: Vec<Track>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = tracks.first().cloned() else {
+            return;
+        };
+        let title_in = create_text_input(cx, "Track title");
+        let artist_in = create_text_input(cx, "Artist");
+        let album_artist_in = create_text_input(cx, "Album artist");
+        let album_in = create_text_input(cx, "Album");
+        let track_num_in = create_text_input(cx, "Track #");
+        let disc_num_in = create_text_input(cx, "Disc #");
+        let year_in = create_text_input(cx, "Year");
+        let genre_in = create_text_input(cx, "Genre");
+
+        album_artist_in.update(cx, |i, cx| i.set_text(first.album_artist.clone(), cx));
+        album_in.update(cx, |i, cx| i.set_text(first.album.clone(), cx));
+        if let Some(y) = first.year {
+            year_in.update(cx, |i, cx| i.set_text(y.to_string(), cx));
+        }
+        if let Some(ref g) = first.genre {
+            genre_in.update(cx, |i, cx| i.set_text(g.clone(), cx));
+        }
+
+        let fh = album_in.read(cx).focus_handle.clone();
+        fh.focus(window, cx);
+
+        let preview_art_path = self.artwork_path_for(&first, ArtSize::Large);
+        self.tag_editor = Some(TagEditorState {
+            target: TagEditorTarget::Album { tracks },
+            tab: TagEditorTab::Tags,
+            title: title_in,
+            artist: artist_in,
+            album_artist: album_artist_in,
+            album: album_in,
+            track_number: track_num_in,
+            disc_number: disc_num_in,
+            year: year_in,
+            genre: genre_in,
+            artwork_edit: ArtworkEdit::Keep,
+            preview_art_path,
+            details: None,
+            status_msg: None,
+            saving: false,
+        });
+        cx.notify();
+    }
+
+    pub fn close_tag_editor(&mut self, cx: &mut Context<Self>) {
+        self.tag_editor = None;
+        cx.notify();
+    }
+
+    pub fn set_tag_editor_tab(&mut self, tab: TagEditorTab, cx: &mut Context<Self>) {
+        if let Some(ref mut ed) = self.tag_editor {
+            ed.tab = tab;
             cx.notify();
         }
+    }
+
+    pub fn select_tag_editor_artwork(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { pick_artwork_image_file() })
+                .await;
+            if let Some(path) = picked {
+                let _ = this.update(cx, |s, cx| {
+                    if let Some(ref mut ed) = s.tag_editor {
+                        ed.artwork_edit = ArtworkEdit::Replace(path.clone());
+                        ed.preview_art_path = Some(path);
+                        ed.status_msg = None;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn clear_tag_editor_artwork(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref mut ed) = self.tag_editor {
+            ed.artwork_edit = ArtworkEdit::Remove;
+            ed.preview_art_path = None;
+            ed.status_msg = None;
+            cx.notify();
+        }
+    }
+
+    pub fn save_tag_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(ref mut ed) = self.tag_editor else {
+            return;
+        };
+        if ed.saving {
+            return;
+        }
+        ed.saving = true;
+        ed.status_msg = None;
+
+        let target = ed.target.clone();
+        let artwork_edit = ed.artwork_edit.clone();
+        let title = ed.title.read(cx).text().to_string();
+        let artist = ed.artist.read(cx).text().to_string();
+        let album_artist = ed.album_artist.read(cx).text().to_string();
+        let album = ed.album.read(cx).text().to_string();
+        let track_number = ed.track_number.read(cx).text().trim().parse::<u32>().ok();
+        let disc_number = ed.disc_number.read(cx).text().trim().parse::<u32>().ok();
+        let year = ed.year.read(cx).text().trim().parse::<u32>().ok();
+        let genre_str = ed.genre.read(cx).text().trim().to_string();
+        let genre = if genre_str.is_empty() {
+            None
+        } else {
+            Some(genre_str)
+        };
+
+        let active_path = self.active_track.as_ref().map(|t| t.path.clone());
+        let touches_active = match (&target, active_path.as_ref()) {
+            (TagEditorTarget::Single(t), Some(ap)) => &t.path == ap,
+            (TagEditorTarget::Album { tracks }, Some(ap)) => tracks.iter().any(|t| &t.path == ap),
+            _ => false,
+        };
+        let was_playing = self.playback_state == PlaybackState::Playing;
+        let saved_pos = self.position_ms;
+        if touches_active {
+            self.audio.send(AudioCommand::PreloadNext { track: None });
+            self.audio.send(AudioCommand::Stop);
+        }
+
+        let lib = self.library.clone();
+        let artwork = self.artwork.clone();
+        let target_paths: Vec<PathBuf> = match &target {
+            TagEditorTarget::Single(t) => vec![t.path.clone()],
+            TagEditorTarget::Album { tracks, .. } => {
+                tracks.iter().map(|t| t.path.clone()).collect()
+            }
+        };
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let rows = match target {
+                        TagEditorTarget::Single(t) => {
+                            let row = write_track_tags(
+                                &t.path,
+                                &TrackTagUpdate {
+                                    title,
+                                    artist,
+                                    album_artist,
+                                    album,
+                                    track_number,
+                                    disc_number,
+                                    year,
+                                    genre,
+                                },
+                                &artwork_edit,
+                                &artwork,
+                            )?;
+                            vec![row]
+                        }
+                        TagEditorTarget::Album { .. } => write_album_batch_tags(
+                            &target_paths,
+                            &AlbumTagUpdate {
+                                album,
+                                album_artist,
+                                year,
+                                genre,
+                            },
+                            &artwork_edit,
+                            &artwork,
+                        )?,
+                    };
+                    if let Ok(mut db) = lib.write() {
+                        db.upsert_tracks_batch(&rows)?;
+                    }
+                    let refreshed_active = if let Some(ap) = active_path.filter(|_| touches_active)
+                    {
+                        lib.read(|db| db.find_track_by_normalized_path(&ap))?
+                    } else {
+                        None
+                    };
+                    Ok::<_, orien_library::LibraryError>(refreshed_active)
+                })
+                .await;
+
+            let _ = this.update(cx, |s, cx| match result {
+                Ok(refreshed_active) => {
+                    s.tag_editor = None;
+                    if let Some(updated_track) = refreshed_active {
+                        s.restore_edited_active_track(updated_track, was_playing, saved_pos, cx);
+                    }
+                    s.reload_library_async(cx);
+                    cx.notify();
+                }
+                Err(err) => {
+                    if let Some(ref mut ed) = s.tag_editor {
+                        ed.saving = false;
+                        ed.status_msg = Some(format!("Failed to save tags: {err}"));
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn embed_active_track_replay_gain(&mut self, cx: &mut Context<Self>) {
+        let Some(ref mut ed) = self.tag_editor else {
+            return;
+        };
+        let TagEditorTarget::Single(ref track) = ed.target else {
+            return;
+        };
+        let Some(track_gain) = track.replay_gain_track_db else {
+            ed.status_msg = Some("No ReplayGain value computed for this track yet.".to_string());
+            cx.notify();
+            return;
+        };
+        if ed.saving {
+            return;
+        }
+        ed.saving = true;
+        ed.status_msg = None;
+
+        let path = track.path.clone();
+        let track_id = track.id;
+        let album_gain = track.replay_gain_album_db;
+        let peak = track.replay_gain_peak.unwrap_or(1.0);
+        let touches_active = self.active_track.as_ref().is_some_and(|a| a.path == path);
+        let was_playing = self.playback_state == PlaybackState::Playing;
+        let saved_pos = self.position_ms;
+        if touches_active {
+            self.audio.send(AudioCommand::PreloadNext { track: None });
+            self.audio.send(AudioCommand::Stop);
+        }
+
+        let lib = self.library.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { write_replay_gain_tags(&path, track_gain, album_gain, peak) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                if let Some(ref mut ed) = s.tag_editor {
+                    ed.saving = false;
+                    match &res {
+                        Ok(()) => {
+                            ed.status_msg = Some("ReplayGain tags written to file.".to_string());
+                        }
+                        Err(err) => {
+                            ed.status_msg = Some(format!("Failed to write ReplayGain: {err}"));
+                        }
+                    }
+                }
+                if res.is_ok()
+                    && touches_active
+                    && let Ok(Some(updated)) = lib.read(|db| db.get_track(track_id))
+                {
+                    s.restore_edited_active_track(updated, was_playing, saved_pos, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn restore_edited_active_track(
+        &mut self,
+        updated_track: Track,
+        was_playing: bool,
+        saved_pos: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let art = self.artwork_path_for(&updated_track, ArtSize::Large);
+        self.os_media
+            .update_metadata(Some(&updated_track), art.as_deref());
+        self.active_track = Some(updated_track.clone());
+        self.load_cover_hues(&updated_track, cx);
+        if was_playing {
+            self.playback_state = PlaybackState::Playing;
+            self.audio.send(AudioCommand::PlayTrack {
+                track: updated_track,
+            });
+            if saved_pos > 0 {
+                self.audio.send(AudioCommand::SeekMs(saved_pos));
+            }
+        } else {
+            self.playback_state = PlaybackState::Paused;
+            self.audio.send(AudioCommand::LoadPaused {
+                track: updated_track,
+                position_ms: saved_pos,
+            });
+        }
+        self.preload_next_in_engine();
+        self.sync_tray_state();
     }
 
     pub fn handle_external_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {

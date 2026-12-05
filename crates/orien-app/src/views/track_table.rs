@@ -32,24 +32,61 @@ pub fn render_track_table(
     let entity_for_list = entity.clone();
     let e_empty_add = entity.clone();
 
-    let header_sort = |label: &'static str, col: TrackSort, flex_grow: bool| {
+    let header_sort = |label: &'static str,
+                       asc: TrackSort,
+                       desc: TrackSort,
+                       default_asc: bool,
+                       flex_grow: bool,
+                       align_right: bool| {
         let e = entity.clone();
-        let is_cur = state.sort == col;
+        let is_asc = state.sort == asc;
+        let is_desc = state.sort == desc;
+        let is_cur = is_asc || is_desc;
+        let next_sort = if default_asc {
+            if is_asc {
+                desc
+            } else if is_desc {
+                TrackSort::default()
+            } else {
+                asc
+            }
+        } else if is_desc {
+            asc
+        } else if is_asc {
+            TrackSort::default()
+        } else {
+            desc
+        };
+        let col_color = if is_cur { text_primary } else { text_muted };
         div()
-            .id(("sort-col", col as u64))
+            .id(("sort-col", asc as u64))
             .when(flex_grow, |d| d.flex_1().min_w_0())
+            .flex()
+            .items_center()
+            .when(align_right, |d| d.justify_end())
+            .gap(px(4.0))
             .cursor_pointer()
             .text_xs()
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(if is_cur { accent } else { text_muted })
+            .text_color(col_color)
             .on_click(move |_, _, cx| {
                 e.update(cx, |s, cx| {
-                    s.sort = col;
+                    s.sort = next_sort;
                     s.reload_library_async(cx);
                     cx.notify();
                 });
             })
             .child(label)
+            .when(is_cur, |d| {
+                d.child(
+                    if is_asc {
+                        Icon::ChevronUp
+                    } else {
+                        Icon::ChevronDown
+                    }
+                    .svg(12.0, col_color),
+                )
+            })
     };
 
     div()
@@ -61,8 +98,8 @@ pub fn render_track_table(
         .overflow_hidden()
         .child(
             div()
-                .px(px(20.0))
-                .py(px(14.0))
+                .px(px(24.0))
+                .py(px(16.0))
                 .border_b_1()
                 .border_color(border)
                 .flex()
@@ -85,8 +122,8 @@ pub fn render_track_table(
         .child(
             div()
                 .w_full()
-                .h(px(30.0))
-                .px(px(20.0))
+                .h(px(32.0))
+                .px(px(24.0))
                 .border_b_1()
                 .border_color(border)
                 .flex()
@@ -100,15 +137,28 @@ pub fn render_track_table(
                         .text_color(text_muted)
                         .child("#"),
                 )
-                .child(header_sort("Title", TrackSort::TitleAsc, true))
+                .child(header_sort(
+                    "Title",
+                    TrackSort::TitleAsc,
+                    TrackSort::TitleDesc,
+                    true,
+                    true,
+                    false,
+                ))
                 .child(div().w(px(160.0)).flex_shrink_0().child(header_sort(
                     "Artist",
                     TrackSort::ArtistAsc,
+                    TrackSort::ArtistDesc,
+                    true,
+                    false,
                     false,
                 )))
                 .child(div().w(px(180.0)).flex_shrink_0().child(header_sort(
                     "Album",
-                    TrackSort::AlbumOrder,
+                    TrackSort::AlbumAsc,
+                    TrackSort::AlbumDesc,
+                    true,
+                    false,
                     false,
                 )))
                 .child(
@@ -119,13 +169,14 @@ pub fn render_track_table(
                         .text_color(text_muted)
                         .child("Format"),
                 )
-                .child(
-                    div()
-                        .w(px(52.0))
-                        .flex_shrink_0()
-                        .text_right()
-                        .child(header_sort("Time", TrackSort::DurationDesc, false)),
-                )
+                .child(div().w(px(52.0)).flex_shrink_0().child(header_sort(
+                    "Time",
+                    TrackSort::DurationAsc,
+                    TrackSort::DurationDesc,
+                    false,
+                    false,
+                    true,
+                )))
                 .child(div().w(px(26.0)).flex_shrink_0()),
         )
         .child(if tracks_arc.is_empty() {
@@ -140,7 +191,7 @@ pub fn render_track_table(
                     div()
                         .text_sm()
                         .text_color(text_muted)
-                        .child("No tracks in this view."),
+                        .child("No tracks yet"),
                 )
                 .when(state.config.library_roots.is_empty(), |el| {
                     el.child(

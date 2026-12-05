@@ -16,6 +16,7 @@ pub struct Theme {
     pub text_secondary: Hsla,
     pub text_muted: Hsla,
     pub accent_primary: Hsla,
+    pub accent_fg: Hsla,
     pub accent_muted: Hsla,
     pub status_lossless: Hsla,
 }
@@ -36,8 +37,9 @@ impl Theme {
             border_strong: rgb(0x383E47).into(),
             text_primary: rgb(0xECEEF1).into(),
             text_secondary: rgb(0x9CA3AF).into(),
-            text_muted: rgb(0x636A75).into(),
+            text_muted: rgb(0x7A828E).into(),
             accent_primary: rgb(0xD97736).into(),
+            accent_fg: rgb(0x111214).into(),
             accent_muted: rgb(0x3A261A).into(),
             status_lossless: rgb(0x3D9A6B).into(),
         }
@@ -58,6 +60,7 @@ impl Theme {
             text_secondary: rgb(0x575B63).into(),
             text_muted: rgb(0x878C96).into(),
             accent_primary: rgb(0xB85A1F).into(),
+            accent_fg: rgb(0xFFFFFF).into(),
             accent_muted: rgb(0xF4E4D8).into(),
             status_lossless: rgb(0x26734D).into(),
         }

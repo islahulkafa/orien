@@ -20,7 +20,7 @@ pub fn render_signal_path_popover(
             .map(|b| format!("{b}-bit"))
             .unwrap_or_else(|| "Float".to_string());
         format!(
-            "{} · {} Hz · {} · {} ch",
+            "{} / {} Hz / {} / {} ch",
             sp.codec.to_uppercase(),
             sp.source_sample_rate,
             bits,
@@ -55,7 +55,7 @@ pub fn render_signal_path_popover(
     };
 
     let buffer_desc: SharedString = format!(
-        "{:.0}% filled · {} underruns",
+        "{:.0}% filled / {} underruns",
         sp.buffer_fill_pct, sp.underrun_count
     )
     .into();
@@ -145,7 +145,7 @@ pub fn render_signal_path_popover(
                         .child(label),
                 )
                 .when(is_selected, |el| {
-                    el.child(Icon::Check.svg(12.0, theme.accent_primary))
+                    el.child(Icon::Check.svg(12.0, theme.text_primary))
                 }),
         );
     }
@@ -176,8 +176,8 @@ pub fn render_signal_path_popover(
         .occlude()
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
-        .p(px(14.0))
-        .rounded(px(8.0))
+        .p(px(16.0))
+        .rounded(px(12.0))
         .bg(theme.surface_elevated)
         .border_1()
         .border_color(theme.border_strong)

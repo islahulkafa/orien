@@ -21,12 +21,12 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
             let entity = entity.clone();
             div()
                 .id(id)
-                .h(px(30.0))
-                .px(px(10.0))
-                .rounded(px(5.0))
+                .h(px(32.0))
+                .px(px(12.0))
+                .rounded(px(6.0))
                 .flex()
                 .items_center()
-                .gap(px(9.0))
+                .gap(px(8.0))
                 .cursor_pointer()
                 .bg(if active {
                     active_bg
@@ -37,7 +37,7 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                 .on_click(move |_, _, cx| {
                     entity.update(cx, |s, cx| s.set_route(target.clone(), cx));
                 })
-                .child(icon.svg(15.0, if active { accent } else { text_secondary }))
+                .child(icon.svg(15.0, if active { text_primary } else { text_secondary }))
                 .child(
                     div()
                         .text_sm()
@@ -47,7 +47,7 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
         };
 
     div()
-        .w(px(220.0))
+        .w(px(232.0))
         .h_full()
         .bg(bg)
         .border_r_1()
@@ -55,12 +55,12 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
         .flex()
         .flex_col()
         .justify_between()
-        .p(px(10.0))
+        .p(px(12.0))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(16.0))
+                .gap(px(20.0))
                 .child(
                     div()
                         .flex()
@@ -152,13 +152,13 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                         list = list.child(
                             div()
                                 .id(("nav-pl", pid.0 as usize))
-                                .h(px(28.0))
-                                .px(px(10.0))
-                                .rounded(px(5.0))
+                                .h(px(32.0))
+                                .px(px(12.0))
+                                .rounded(px(6.0))
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(6.0))
+                                .gap(px(8.0))
                                 .cursor_pointer()
                                 .bg(if active {
                                     active_bg
@@ -178,12 +178,12 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                                         .gap(px(8.0))
                                         .min_w_0()
                                         .child(Icon::Playlist.svg(
-                                            14.0,
-                                            if active { accent } else { text_secondary },
+                                            15.0,
+                                            if active { text_primary } else { text_secondary },
                                         ))
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .text_color(if active {
                                                     text_primary
                                                 } else {
@@ -202,7 +202,7 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                         .gap(px(4.0))
                         .child(
                             div()
-                                .px(px(10.0))
+                                .px(px(12.0))
                                 .flex()
                                 .items_center()
                                 .justify_between()

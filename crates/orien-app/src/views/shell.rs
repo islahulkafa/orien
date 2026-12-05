@@ -1,8 +1,8 @@
 use crate::state::{AppState, Route};
 use crate::views::{
     album_grid, artist_view, command_palette, eq_popover, folder_view, now_playing, playlist_modal,
-    playlist_view, queue_drawer, settings_view, sidebar, signal_path, sleep_popover, track_table,
-    transport_bar,
+    playlist_view, queue_drawer, settings_view, sidebar, signal_path, sleep_popover,
+    tag_editor_modal, track_table, transport_bar,
 };
 use gpui::{
     App, AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
@@ -176,7 +176,7 @@ impl OrienShell {
             self.state.update(cx, |s, cx| {
                 if s.is_fullscreen {
                     s.is_fullscreen = false;
-                    window.toggle_fullscreen();
+                    window.defer(cx, |win, _| win.toggle_fullscreen());
                 }
                 s.set_route(Route::Settings, cx);
             });
@@ -216,6 +216,8 @@ impl OrienShell {
             self.state.update(cx, |s, cx| {
                 if s.context_menu.is_some() {
                     s.context_menu = None;
+                } else if s.tag_editor.is_some() {
+                    s.tag_editor = None;
                 } else if s.playlist_modal.is_some() {
                     s.playlist_modal = None;
                 } else if s.show_command_palette {
@@ -228,11 +230,15 @@ impl OrienShell {
                     s.show_signal_popover = false;
                 } else if s.is_fullscreen {
                     s.is_fullscreen = false;
-                    window.toggle_fullscreen();
+                    window.defer(cx, |win, _| win.toggle_fullscreen());
                 }
                 cx.notify();
             });
             self.focus_handle.focus(window, cx);
+            return;
+        }
+
+        if self.state.read(cx).tag_editor.is_some() {
             return;
         }
 
@@ -462,6 +468,7 @@ impl Render for OrienShell {
             let artist_id = ArtistId(t.album_artist.clone());
             let path_for_reveal = t.path.clone();
             let t_loudness = t.clone();
+            let t_tags = t.clone();
             let t_pl_summary = format!("{} - {}", t.artist, t.title);
 
             let e_play = entity.clone();
@@ -472,6 +479,7 @@ impl Render for OrienShell {
             let e_alb = entity.clone();
             let e_art = entity.clone();
             let e_loudness = entity.clone();
+            let e_tags = entity.clone();
             let e_dismiss = entity.clone();
 
             ContextMenu::new(menu.position)
@@ -538,6 +546,16 @@ impl Render for OrienShell {
                     move |_, _, cx| {
                         e_loudness.update(cx, |s, cx| {
                             s.analyze_track_loudness(t_loudness.clone(), cx);
+                        });
+                    },
+                )
+                .action(
+                    "ctx-properties",
+                    "Properties / Edit Tags...",
+                    Some(Icon::Info),
+                    move |_, win, cx| {
+                        e_tags.update(cx, |s, cx| {
+                            s.open_track_tag_editor(t_tags.clone(), win, cx);
                         });
                     },
                 )
@@ -612,7 +630,9 @@ impl Render for OrienShell {
                         .id("signal-popover-backdrop")
                         .absolute()
                         .inset_0()
+                        .occlude()
                         .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
                             close_sig.update(cx, |s, cx| {
                                 s.show_signal_popover = false;
                                 cx.notify();
@@ -621,7 +641,7 @@ impl Render for OrienShell {
                         .child(
                             div()
                                 .absolute()
-                                .bottom(px(84.0))
+                                .bottom(px(88.0))
                                 .right(px(16.0))
                                 .child(signal_path::render_signal_path_popover(state, entity, cx)),
                         ),
@@ -634,7 +654,9 @@ impl Render for OrienShell {
                         .id("eq-popover-backdrop")
                         .absolute()
                         .inset_0()
+                        .occlude()
                         .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
                             close_eq.update(cx, |s, cx| {
                                 s.show_eq_popover = false;
                                 cx.notify();
@@ -643,7 +665,7 @@ impl Render for OrienShell {
                         .child(
                             div()
                                 .absolute()
-                                .bottom(px(84.0))
+                                .bottom(px(88.0))
                                 .right(px(16.0))
                                 .child(eq_popover::render_eq_popover(state, entity, cx)),
                         ),
@@ -656,7 +678,9 @@ impl Render for OrienShell {
                         .id("sleep-popover-backdrop")
                         .absolute()
                         .inset_0()
+                        .occlude()
                         .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
                             close_sleep.update(cx, |s, cx| {
                                 s.show_sleep_popover = false;
                                 cx.notify();
@@ -665,7 +689,7 @@ impl Render for OrienShell {
                         .child(
                             div()
                                 .absolute()
-                                .bottom(px(84.0))
+                                .bottom(px(88.0))
                                 .right(px(16.0))
                                 .child(sleep_popover::render_sleep_popover(state, entity, cx)),
                         ),
@@ -674,6 +698,9 @@ impl Render for OrienShell {
             .when_some(context_menu_el, |el, menu| el.child(menu))
             .when(state.playlist_modal.is_some(), |el| {
                 el.child(playlist_modal::render_playlist_modal(state, entity, cx))
+            })
+            .when(state.tag_editor.is_some(), |el| {
+                el.child(tag_editor_modal::render_tag_editor_modal(state, entity, cx))
             })
             .when(state.show_command_palette, |el| {
                 el.child(command_palette::render_command_palette(state, entity, cx))

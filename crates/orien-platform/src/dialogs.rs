@@ -35,3 +35,10 @@ pub fn pick_m3u_export_file(default_name: &str) -> Option<PathBuf> {
         .add_filter("M3U8 Playlist", &["m3u8"])
         .save_file()
 }
+
+pub fn pick_artwork_image_file() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Select Cover Artwork")
+        .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+        .pick_file()
+}

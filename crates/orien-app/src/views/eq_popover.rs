@@ -150,7 +150,7 @@ pub fn render_eq_popover(
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
         .p(px(16.0))
-        .rounded(px(8.0))
+        .rounded(px(12.0))
         .bg(theme.surface_elevated)
         .border_1()
         .border_color(theme.border_strong)

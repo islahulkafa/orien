@@ -32,8 +32,13 @@ pub struct PlaylistEntry {
 pub enum TrackSort {
     #[default]
     AlbumOrder,
+    AlbumAsc,
+    AlbumDesc,
     TitleAsc,
+    TitleDesc,
     ArtistAsc,
+    ArtistDesc,
+    DurationAsc,
     DurationDesc,
     DateAddedDesc,
     PlayCountDesc,
@@ -251,10 +256,21 @@ impl LibraryDb {
             TrackSort::AlbumOrder => {
                 "ORDER BY t.album_artist COLLATE NOCASE ASC, t.album COLLATE NOCASE ASC, COALESCE(t.disc_number, 1) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC"
             }
+            TrackSort::AlbumAsc => {
+                "ORDER BY t.album COLLATE NOCASE ASC, COALESCE(t.disc_number, 1) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC"
+            }
+            TrackSort::AlbumDesc => {
+                "ORDER BY t.album COLLATE NOCASE DESC, COALESCE(t.disc_number, 1) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC"
+            }
             TrackSort::TitleAsc => "ORDER BY t.title COLLATE NOCASE ASC",
+            TrackSort::TitleDesc => "ORDER BY t.title COLLATE NOCASE DESC",
             TrackSort::ArtistAsc => {
                 "ORDER BY t.artist COLLATE NOCASE ASC, t.album COLLATE NOCASE ASC, COALESCE(t.track_number, 0) ASC"
             }
+            TrackSort::ArtistDesc => {
+                "ORDER BY t.artist COLLATE NOCASE DESC, t.album COLLATE NOCASE ASC, COALESCE(t.track_number, 0) ASC"
+            }
+            TrackSort::DurationAsc => "ORDER BY t.duration_ms ASC",
             TrackSort::DurationDesc => "ORDER BY t.duration_ms DESC",
             TrackSort::DateAddedDesc => "ORDER BY t.date_added DESC, t.id DESC",
             TrackSort::PlayCountDesc => "ORDER BY t.play_count DESC, t.title COLLATE NOCASE ASC",

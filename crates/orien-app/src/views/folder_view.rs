@@ -40,7 +40,7 @@ pub fn render_folder_view(
                 .id(("folder-entry", idx))
                 .w_full()
                 .h(px(36.0))
-                .px(px(20.0))
+                .px(px(24.0))
                 .border_b_1()
                 .border_color(theme.border_subtle.opacity(0.45))
                 .flex()
@@ -56,7 +56,7 @@ pub fn render_folder_view(
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .child(Icon::Folders.svg(15.0, theme.accent_primary))
+                        .child(Icon::Folders.svg(15.0, theme.text_secondary))
                         .child(div().text_sm().text_color(theme.text_primary).child(name)),
                 )
                 .child(div().text_xs().text_color(theme.text_muted).child(count)),
@@ -72,8 +72,8 @@ pub fn render_folder_view(
         .overflow_hidden()
         .child(
             div()
-                .px(px(20.0))
-                .py(px(14.0))
+                .px(px(24.0))
+                .py(px(16.0))
                 .border_b_1()
                 .border_color(theme.border_subtle)
                 .flex()

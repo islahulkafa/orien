@@ -72,13 +72,13 @@ impl RenderOnce for IconButton {
         let icon_color = if self.disabled {
             theme.text_muted
         } else if self.active {
-            theme.accent_primary
+            theme.text_primary
         } else {
             theme.text_secondary
         };
 
         let bg = if self.active {
-            self.hover_bg.unwrap_or(theme.accent_muted)
+            self.hover_bg.unwrap_or(theme.surface_active)
         } else {
             gpui::transparent_black()
         };
@@ -147,7 +147,7 @@ impl RenderOnce for Button {
         let (bg, fg, border, hover_bg) = if self.primary {
             (
                 theme.accent_primary,
-                gpui::rgb(0xFFFFFF).into(),
+                theme.accent_fg,
                 theme.accent_primary,
                 theme.accent_primary.opacity(0.88),
             )
@@ -162,9 +162,9 @@ impl RenderOnce for Button {
 
         let mut el = div()
             .id(self.id)
-            .px(px(10.0))
+            .px(px(12.0))
             .h(px(28.0))
-            .rounded(px(4.0))
+            .rounded(px(6.0))
             .border_1()
             .border_color(border)
             .bg(bg)

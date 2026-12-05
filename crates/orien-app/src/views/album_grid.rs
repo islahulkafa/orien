@@ -23,7 +23,7 @@ pub fn render_album_grid(
     let text_muted = theme.text_muted;
 
     let viewport_w: f32 = window.viewport_size().width.into();
-    let sidebar_w = 220.0;
+    let sidebar_w = 232.0;
     let queue_w = if state.show_queue { 300.0 } else { 0.0 };
     let avail_w = (viewport_w - sidebar_w - queue_w - 40.0).max(220.0);
     let cols = ((avail_w / 210.0).floor() as usize).clamp(2, 8);
@@ -42,8 +42,8 @@ pub fn render_album_grid(
         .overflow_hidden()
         .child(
             div()
-                .px(px(20.0))
-                .py(px(14.0))
+                .px(px(24.0))
+                .py(px(16.0))
                 .border_b_1()
                 .border_color(border)
                 .flex()
@@ -71,7 +71,7 @@ pub fn render_album_grid(
                 .justify_center()
                 .text_sm()
                 .text_color(text_muted)
-                .child("No albums indexed yet.")
+                .child("No albums indexed yet")
                 .into_any_element()
         } else {
             uniform_list("album-grid", row_count, move |range, _win, _cx| {
@@ -93,7 +93,7 @@ pub fn render_album_grid(
                             let title: SharedString = alb.title.clone().into();
                             let artist: SharedString = alb.album_artist.clone().into();
                             let meta: SharedString = match alb.year {
-                                Some(y) => format!("{y} · {} tracks", alb.track_count),
+                                Some(y) => format!("{y} / {} tracks", alb.track_count),
                                 None => format!("{} tracks", alb.track_count),
                             }
                             .into();
@@ -199,8 +199,10 @@ pub fn render_album_detail(
     let tracks = state.album_detail_tracks.clone();
     let play_tracks = tracks.clone();
     let add_tracks = tracks.clone();
+    let edit_tracks = tracks.clone();
     let alb_title_for_modal = title.clone();
     let back_entity = entity.clone();
+    let edit_entity = entity.clone();
     let add_entity = entity.clone();
     let play_entity = entity.clone();
 
@@ -256,6 +258,13 @@ pub fn render_album_detail(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
+                        .child(Button::new("album-edit-tags-btn", "Edit Tags").on_click(
+                            move |_, win, cx| {
+                                let snap = edit_tracks.as_ref().clone();
+                                edit_entity
+                                    .update(cx, |s, cx| s.open_album_tag_editor(snap, win, cx));
+                            },
+                        ))
                         .child(
                             Button::new("album-add-playlist-btn", "Add to Playlist").on_click(
                                 move |_, win, cx| {

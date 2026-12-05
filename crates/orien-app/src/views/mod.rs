@@ -13,6 +13,7 @@ pub mod shell;
 pub mod sidebar;
 pub mod signal_path;
 pub mod sleep_popover;
+pub mod tag_editor_modal;
 pub mod track_table;
 pub mod transport_bar;
 

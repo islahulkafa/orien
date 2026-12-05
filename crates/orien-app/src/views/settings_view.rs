@@ -147,7 +147,7 @@ pub fn render_settings_view(
                         .child(label),
                 )
                 .when(is_selected, |el| {
-                    el.child(Icon::Check.svg(13.0, theme.accent_primary))
+                    el.child(Icon::Check.svg(13.0, theme.text_primary))
                 }),
         );
     }

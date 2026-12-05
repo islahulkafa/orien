@@ -24,7 +24,7 @@ pub fn render_artist_grid(
     let accent_primary = theme.accent_primary;
 
     let viewport_w: f32 = window.viewport_size().width.into();
-    let sidebar_w = 220.0;
+    let sidebar_w = 232.0;
     let queue_w = if state.show_queue { 300.0 } else { 0.0 };
     let avail_w = (viewport_w - sidebar_w - queue_w - 40.0).max(220.0);
     let cols = ((avail_w / 195.0).floor() as usize).clamp(2, 8);
@@ -44,8 +44,8 @@ pub fn render_artist_grid(
         .overflow_hidden()
         .child(
             div()
-                .px(px(20.0))
-                .py(px(14.0))
+                .px(px(24.0))
+                .py(px(16.0))
                 .border_b_1()
                 .border_color(border)
                 .flex()
@@ -105,7 +105,7 @@ pub fn render_artist_grid(
                                 format!("{} tracks", art.track_count)
                             };
                             let meta: SharedString =
-                                format!("{album_label} · {track_label}").into();
+                                format!("{album_label} / {track_label}").into();
 
                             cards.push(
                                 div()
@@ -215,7 +215,7 @@ pub fn render_artist_detail(
 
     let stats: SharedString = if let Some(a) = artist_opt {
         format!(
-            "{} albums · {} tracks · {}",
+            "{} albums / {} tracks / {}",
             a.album_count,
             a.track_count,
             format_duration_ms(a.total_duration_ms)
@@ -243,7 +243,7 @@ pub fn render_artist_detail(
             .filter(|p| p.exists());
         let alb_title: SharedString = alb.title.clone().into();
         let alb_meta: SharedString = match alb.year {
-            Some(y) => format!("{y} · {} tracks", alb.track_count),
+            Some(y) => format!("{y} / {} tracks", alb.track_count),
             None => format!("{} tracks", alb.track_count),
         }
         .into();

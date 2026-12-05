@@ -3,7 +3,7 @@ use gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
 };
-use orien_ui::{Button, Icon, IconButton, Theme, format_duration_ms};
+use orien_ui::{Icon, IconButton, Theme, format_duration_ms};
 
 #[derive(Clone)]
 struct QueueDragItem {
@@ -98,20 +98,27 @@ pub fn render_queue_drawer(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(4.0))
                         .child(
-                            Button::new("save-queue-btn", "Save").on_click(move |_, win, cx| {
-                                save_entity.update(cx, |s, cx| s.open_save_queue_modal(win, cx));
-                            }),
+                            IconButton::new("save-queue-btn", Icon::Playlist)
+                                .size(28.0)
+                                .icon_size(14.0)
+                                .on_click(move |_, win, cx| {
+                                    save_entity
+                                        .update(cx, |s, cx| s.open_save_queue_modal(win, cx));
+                                }),
                         )
-                        .child(Button::new("clear-queue-btn", "Clear").on_click(
-                            move |_, _, cx| {
-                                clear_entity.update(cx, |s, cx| {
-                                    s.queue.clear();
-                                    cx.notify();
-                                });
-                            },
-                        )),
+                        .child(
+                            IconButton::new("clear-queue-btn", Icon::Trash)
+                                .size(28.0)
+                                .icon_size(14.0)
+                                .on_click(move |_, _, cx| {
+                                    clear_entity.update(cx, |s, cx| {
+                                        s.queue.clear();
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
                 ),
         )
         .child(if queue_ids.is_empty() {
@@ -123,7 +130,7 @@ pub fn render_queue_drawer(
                 .px(px(16.0))
                 .text_xs()
                 .text_color(text_muted)
-                .child("Queue is empty. Double-click any track to play.")
+                .child("Queue is empty")
                 .into_any_element()
         } else {
             uniform_list("queue-list", queue_ids.len(), move |range, _win, _cx| {

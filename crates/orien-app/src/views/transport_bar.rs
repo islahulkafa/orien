@@ -71,7 +71,7 @@ pub fn render_transport_bar(
     };
 
     div()
-        .h(px(76.0))
+        .h(px(80.0))
         .w_full()
         .bg(theme.surface_elevated)
         .border_t_1()
@@ -198,7 +198,7 @@ pub fn render_transport_bar(
                                 })
                                 .child(
                                     if is_playing { Icon::Pause } else { Icon::Play }
-                                        .svg(15.0, gpui::rgb(0xFFFFFF).into()),
+                                        .svg(15.0, theme.accent_fg),
                                 ),
                         )
                         .child(
@@ -269,15 +269,19 @@ pub fn render_transport_bar(
                     div()
                         .id("signal-path-trigger")
                         .px(px(8.0))
-                        .h(px(24.0))
-                        .rounded(px(4.0))
+                        .h(px(28.0))
+                        .rounded(px(6.0))
                         .bg(if state.show_signal_popover {
-                            theme.accent_muted
+                            theme.surface_active
                         } else {
                             theme.surface_sidebar
                         })
                         .border_1()
-                        .border_color(theme.border_subtle)
+                        .border_color(if state.show_signal_popover {
+                            theme.border_strong
+                        } else {
+                            theme.border_subtle
+                        })
                         .flex()
                         .items_center()
                         .cursor_pointer()
@@ -302,17 +306,17 @@ pub fn render_transport_bar(
                 .child(
                     div()
                         .id("btn-ab-loop")
-                        .px(px(7.0))
-                        .h(px(24.0))
-                        .rounded(px(4.0))
+                        .px(px(8.0))
+                        .h(px(28.0))
+                        .rounded(px(6.0))
                         .bg(if state.ab_loop.is_some() {
-                            theme.accent_muted
+                            theme.surface_active
                         } else {
                             theme.surface_sidebar
                         })
                         .border_1()
                         .border_color(if state.ab_loop.is_some() {
-                            theme.accent_primary
+                            theme.border_strong
                         } else {
                             theme.border_subtle
                         })
@@ -327,7 +331,7 @@ pub fn render_transport_bar(
                         .child(Icon::LoopAb.svg(
                             12.0,
                             if state.ab_loop.is_some() {
-                                theme.accent_primary
+                                theme.text_primary
                             } else {
                                 theme.text_secondary
                             },
@@ -337,7 +341,7 @@ pub fn render_transport_bar(
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(if state.ab_loop.is_some() {
-                                    theme.accent_primary
+                                    theme.text_primary
                                 } else {
                                     theme.text_secondary
                                 })
@@ -362,11 +366,11 @@ pub fn render_transport_bar(
                     let sleep_active = state.show_sleep_popover || sleep_lbl.is_some();
                     div()
                         .id("btn-sleep-timer")
-                        .px(px(6.0))
-                        .h(px(26.0))
-                        .rounded(px(4.0))
+                        .px(px(8.0))
+                        .h(px(28.0))
+                        .rounded(px(6.0))
                         .bg(if sleep_active {
-                            theme.accent_muted
+                            theme.surface_active
                         } else {
                             gpui::transparent_black()
                         })
@@ -381,7 +385,7 @@ pub fn render_transport_bar(
                         .child(Icon::Timer.svg(
                             14.0,
                             if sleep_active {
-                                theme.accent_primary
+                                theme.text_primary
                             } else {
                                 theme.text_secondary
                             },
@@ -391,7 +395,7 @@ pub fn render_transport_bar(
                                 div()
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(theme.accent_primary)
+                                    .text_color(theme.text_primary)
                                     .child(lbl),
                             )
                         })

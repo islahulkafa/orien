@@ -9,7 +9,9 @@ pub mod tray;
 pub mod window_ops;
 
 pub use app_icon::{encode_ico_multi_size, render_orien_icon_rgba};
-pub use dialogs::{pick_m3u_export_file, pick_m3u_import_file, pick_music_folder};
+pub use dialogs::{
+    pick_artwork_image_file, pick_m3u_export_file, pick_m3u_import_file, pick_music_folder,
+};
 pub use media_controls::{OsMediaBridge, OsMediaCommand};
 pub use paths::AppPaths;
 pub use reveal::reveal_in_file_manager;

@@ -18,7 +18,7 @@ impl Titlebar {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
-            search_placeholder: "Search library, albums, artists... (Ctrl+K)".into(),
+            search_placeholder: "Search library".into(),
             on_open_search: None,
             on_toggle_theme: None,
         }
@@ -56,23 +56,42 @@ impl RenderOnce for Titlebar {
         let mut search_pill = div()
             .id("titlebar-search-trigger")
             .w(px(360.0))
-            .h(px(26.0))
-            .px(px(10.0))
-            .rounded(px(5.0))
+            .h(px(28.0))
+            .px(px(12.0))
+            .rounded(px(6.0))
             .bg(elevated)
             .border_1()
             .border_color(border)
             .flex()
             .items_center()
+            .justify_between()
             .gap(px(8.0))
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
-            .child(Icon::Search.svg(13.0, text_muted))
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(Icon::Search.svg(13.0, text_muted))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(text_muted)
+                            .child(self.search_placeholder),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
                     .text_xs()
                     .text_color(text_muted)
-                    .child(self.search_placeholder),
+                    .child("Ctrl+K"),
             );
 
         if let Some(handler) = self.on_open_search {
@@ -92,7 +111,7 @@ impl RenderOnce for Titlebar {
         let is_mac = cfg!(target_os = "macos");
 
         div()
-            .h(px(38.0))
+            .h(px(40.0))
             .w_full()
             .bg(bg)
             .border_b_1()

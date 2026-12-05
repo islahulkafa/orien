@@ -70,7 +70,7 @@ pub fn render_playlist_detail(
         .map(|e| e.track.duration_ms)
         .sum();
     let subtitle: SharedString = format!(
-        "{} tracks · {}",
+        "{} tracks / {}",
         state.playlist_detail_tracks.len(),
         format_duration_ms(total_ms)
     )
@@ -103,7 +103,7 @@ pub fn render_playlist_detail(
         .flex_col()
         .child(
             div()
-                .px(px(20.0))
+                .px(px(24.0))
                 .py(px(16.0))
                 .border_b_1()
                 .border_color(border_subtle)
@@ -173,6 +173,49 @@ pub fn render_playlist_detail(
                         ),
                 ),
         )
+        .child(
+            div()
+                .w_full()
+                .h(px(32.0))
+                .px(px(24.0))
+                .border_b_1()
+                .border_color(border_subtle)
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(div().w(px(16.0)))
+                .child(
+                    div()
+                        .w(px(28.0))
+                        .text_xs()
+                        .text_color(text_muted)
+                        .child("#"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(text_muted)
+                        .child("Title"),
+                )
+                .child(
+                    div()
+                        .w(px(180.0))
+                        .text_xs()
+                        .text_color(text_muted)
+                        .child("Album"),
+                )
+                .child(
+                    div()
+                        .w(px(48.0))
+                        .text_right()
+                        .text_xs()
+                        .text_color(text_muted)
+                        .child("Time"),
+                )
+                .child(div().w(px(24.0))),
+        )
         .child(if entries.is_empty() {
             div()
                 .flex_1()
@@ -182,7 +225,7 @@ pub fn render_playlist_detail(
                 .px(px(24.0))
                 .text_sm()
                 .text_color(text_muted)
-                .child("Playlist is empty. Right-click any track and choose Add to Playlist...")
+                .child("No tracks in this playlist")
                 .into_any_element()
         } else {
             uniform_list(
@@ -217,12 +260,12 @@ pub fn render_playlist_detail(
                                 .id(("pl-row", item_id as usize))
                                 .w_full()
                                 .h(px(44.0))
-                                .px(px(16.0))
+                                .px(px(24.0))
                                 .border_b_1()
                                 .border_color(border_subtle)
                                 .flex()
                                 .items_center()
-                                .gap(px(10.0))
+                                .gap(px(12.0))
                                 .cursor_pointer()
                                 .bg(if is_playing {
                                     surface_active

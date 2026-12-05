@@ -70,7 +70,7 @@ pub fn render_command_palette(
             flat_idx += 1;
             let is_sel = cur_flat == sel_idx;
             let title: SharedString = t.title.clone().into();
-            let sub: SharedString = format!("{} · {}", t.artist, t.album).into();
+            let sub: SharedString = format!("{} — {}", t.artist, t.album).into();
             let dur: SharedString = format_duration_ms(t.duration_ms).into();
             let e = entity.clone();
             let list_snap = results.tracks.clone();

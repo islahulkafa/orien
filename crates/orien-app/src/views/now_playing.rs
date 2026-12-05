@@ -436,7 +436,7 @@ pub fn render_now_playing(
                                             e_artist.update(cx, |s, cx| {
                                                 if s.is_fullscreen {
                                                     s.is_fullscreen = false;
-                                                    win.toggle_fullscreen();
+                                                    win.defer(cx, |w, _| w.toggle_fullscreen());
                                                 }
                                                 s.set_route(
                                                     Route::ArtistDetail(artist_id.clone()),
@@ -458,7 +458,7 @@ pub fn render_now_playing(
                                             e_album.update(cx, |s, cx| {
                                                 if s.is_fullscreen {
                                                     s.is_fullscreen = false;
-                                                    win.toggle_fullscreen();
+                                                    win.defer(cx, |w, _| w.toggle_fullscreen());
                                                 }
                                                 s.set_route(
                                                     Route::AlbumDetail(album_id.clone()),

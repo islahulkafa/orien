@@ -51,8 +51,8 @@ pub fn render_sleep_popover(
         .occlude()
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
-        .p(px(12.0))
-        .rounded(px(8.0))
+        .p(px(16.0))
+        .rounded(px(12.0))
         .bg(theme.surface_elevated)
         .border_1()
         .border_color(theme.border_strong)
@@ -102,13 +102,13 @@ pub fn render_sleep_popover(
                 .px(px(10.0))
                 .rounded(px(6.0))
                 .bg(if is_eot {
-                    theme.accent_muted
+                    theme.surface_active
                 } else {
                     theme.surface_sidebar
                 })
                 .border_1()
                 .border_color(if is_eot {
-                    theme.accent_primary
+                    theme.border_strong
                 } else {
                     theme.border_subtle
                 })
@@ -123,11 +123,7 @@ pub fn render_sleep_popover(
                 .child(
                     div()
                         .text_xs()
-                        .text_color(if is_eot {
-                            theme.accent_primary
-                        } else {
-                            theme.text_primary
-                        })
+                        .text_color(theme.text_primary)
                         .child("End of Current Track"),
                 ),
         )

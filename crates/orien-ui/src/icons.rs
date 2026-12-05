@@ -27,6 +27,8 @@ pub enum Icon {
     Maximize,
     ChevronLeft,
     ChevronRight,
+    ChevronUp,
+    ChevronDown,
     Trash,
     Heart,
     HeartFilled,
@@ -48,6 +50,8 @@ pub enum Icon {
     Import,
     Export,
     DragHandle,
+    Info,
+    Image,
 }
 
 impl Icon {
@@ -77,6 +81,8 @@ impl Icon {
             Self::Maximize => "icons/maximize.svg",
             Self::ChevronLeft => "icons/chevron_left.svg",
             Self::ChevronRight => "icons/chevron_right.svg",
+            Self::ChevronUp => "icons/chevron_up.svg",
+            Self::ChevronDown => "icons/chevron_down.svg",
             Self::Trash => "icons/trash.svg",
             Self::Heart => "icons/heart.svg",
             Self::HeartFilled => "icons/heart_filled.svg",
@@ -98,6 +104,8 @@ impl Icon {
             Self::Import => "icons/import.svg",
             Self::Export => "icons/export.svg",
             Self::DragHandle => "icons/drag_handle.svg",
+            Self::Info => "icons/info.svg",
+            Self::Image => "icons/image.svg",
         }
     }
 
@@ -175,6 +183,12 @@ impl Icon {
             Self::ChevronRight => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#
             }
+            Self::ChevronUp => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>"#
+            }
+            Self::ChevronDown => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#
+            }
             Self::Trash => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M6 6v13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V6"/></svg>"#
             }
@@ -238,6 +252,12 @@ impl Icon {
             Self::DragHandle => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg>"#
             }
+            Self::Info => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>"#
+            }
+            Self::Image => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>"#
+            }
         }
     }
 
@@ -274,6 +294,8 @@ const ALL_ICONS: &[Icon] = &[
     Icon::Maximize,
     Icon::ChevronLeft,
     Icon::ChevronRight,
+    Icon::ChevronUp,
+    Icon::ChevronDown,
     Icon::Trash,
     Icon::Heart,
     Icon::HeartFilled,
@@ -295,6 +317,8 @@ const ALL_ICONS: &[Icon] = &[
     Icon::Import,
     Icon::Export,
     Icon::DragHandle,
+    Icon::Info,
+    Icon::Image,
 ];
 
 #[derive(Debug, Default)]
