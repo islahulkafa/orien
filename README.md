@@ -7,10 +7,6 @@
 A bit-accurate desktop music player and local library manager written in Rust and GPUI.
 Built around a lock-free Symphonia and WASAPI Exclusive audio pipeline with EBU R128 loudness normalization, parametric EQ, and an FTS5-indexed SQLite library.
 
-![Orien Tracks View](docs/assets/tracks-preview.png)
-
-![Orien Fullscreen Now Playing](docs/assets/now-playing-preview.jpg)
-
 ---
 
 ## Highlights
@@ -21,6 +17,14 @@ Built around a lock-free Symphonia and WASAPI Exclusive audio pipeline with EBU 
 - **Fast Local Library**: SQLite WAL + FTS5 diacritic-insensitive search (`Ctrl+K`), incremental folder scanning with live filesystem watching, and LRU-cached album artwork.
 - **Playlists & Tagging**: Curated SQLite playlists with drag-and-drop reordering, `#EXTM3U` / `.m3u8` import and export, LRC synced lyrics (local and LRCLIB), and `lofty` tag, artwork, and ReplayGain editing.
 - **Desktop Integration**: GPU-accelerated GPUI interface with drifting cover-hue Now Playing, Always-on-Top Mini Player, Windows SMTC media controls, system tray, and single-instance IPC.
+
+---
+
+## Preview
+
+| Library | Fullscreen Now Playing |
+| :---: | :---: |
+| ![Orien Tracks View](docs/assets/tracks-preview.jpg) | ![Orien Fullscreen Now Playing](docs/assets/now-playing-preview.jpg) |
 
 ---
 
