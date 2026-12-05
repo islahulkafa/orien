@@ -52,6 +52,7 @@ pub enum Icon {
     DragHandle,
     Info,
     Image,
+    OrienMark,
 }
 
 impl Icon {
@@ -106,6 +107,7 @@ impl Icon {
             Self::DragHandle => "icons/drag_handle.svg",
             Self::Info => "icons/info.svg",
             Self::Image => "icons/image.svg",
+            Self::OrienMark => "icons/orien_mark.svg",
         }
     }
 
@@ -258,6 +260,9 @@ impl Icon {
             Self::Image => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>"#
             }
+            Self::OrienMark => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M 18.89 11.67 A 7.6 7.6 0 1 1 12.33 5.11 L 11.82 7.02 A 5.65 5.65 0 0 1 16.98 12.18 Z M 16.05 12.65 A 4.7 4.7 0 1 0 6.65 12.65 A 4.7 4.7 0 1 0 16.05 12.65 Z"/><path d="M 13.82 3.43 A 9.55 9.55 0 0 1 20.57 10.18 L 17.77 10.93 A 6.65 6.65 0 0 0 13.07 6.23 Z"/></svg>"#
+            }
         }
     }
 
@@ -319,6 +324,7 @@ const ALL_ICONS: &[Icon] = &[
     Icon::DragHandle,
     Icon::Info,
     Icon::Image,
+    Icon::OrienMark,
 ];
 
 #[derive(Debug, Default)]

@@ -30,6 +30,16 @@ mod tests {
         let mid = (16 * 32 + 16) * 4;
         assert_eq!(rgba[mid + 3], 255);
 
+        let (pixels, _) = rgba.as_chunks::<4>();
+        let has_amber = pixels
+            .iter()
+            .any(|p| p[3] == 255 && p[0] > 200 && p[1] > 100 && p[1] < 140 && p[2] < 80);
+        let has_ring = pixels
+            .iter()
+            .any(|p| p[3] == 255 && p[0] > 220 && p[1] > 220 && p[2] > 220);
+        assert!(has_amber, "expected warm amber arc pixels");
+        assert!(has_ring, "expected off-white ring pixels");
+
         let ico = encode_ico_multi_size();
         assert_eq!(&ico[0..6], &[0, 0, 1, 0, 4, 0]);
     }

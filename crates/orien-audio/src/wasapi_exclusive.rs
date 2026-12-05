@@ -49,6 +49,7 @@ pub fn open_exclusive_stream(
     tap_tx: Producer<f32>,
     telemetry: Arc<AtomicTelemetry>,
     ring_capacity_samples: usize,
+    stream_broken: Arc<AtomicBool>,
 ) -> OpenResult {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_clone = Arc::clone(&stop_flag);
@@ -69,6 +70,7 @@ pub fn open_exclusive_stream(
                 telemetry,
                 ring_capacity_samples,
                 stop_clone,
+                stream_broken,
                 init_tx,
             );
         });
@@ -138,6 +140,7 @@ fn run_exclusive_thread(
     telemetry: Arc<AtomicTelemetry>,
     ring_capacity_samples: usize,
     stop_flag: Arc<AtomicBool>,
+    stream_broken: Arc<AtomicBool>,
     init_tx: crossbeam_channel::Sender<InitResult>,
 ) {
     let _ = initialize_mta();
@@ -395,6 +398,9 @@ fn run_exclusive_thread(
         }
 
         if render_client.write_to_device(slice, None).is_err() {
+            if !stop_flag.load(Ordering::Acquire) {
+                stream_broken.store(true, Ordering::Release);
+            }
             break;
         }
     }

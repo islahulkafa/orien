@@ -3,7 +3,7 @@ use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
-use orien_core::{OutputMode, ReplayGainMode, ThemeMode};
+use orien_core::{HotkeyAction, OutputMode, ReplayGainMode, ThemeMode};
 use orien_ui::{Button, Icon, Slider, Theme, ToggleSwitch};
 
 pub fn render_settings_view(
@@ -22,6 +22,9 @@ pub fn render_settings_view(
     let e_xfade_alb = entity.clone();
     let e_eq_open = entity.clone();
     let e_close_tray = entity.clone();
+    let e_file_assoc = entity.clone();
+    let e_hotkeys_en = entity.clone();
+    let e_hotkeys_reset = entity.clone();
     let e_anim_grad = entity.clone();
     let e_vis = entity.clone();
 
@@ -483,47 +486,259 @@ pub fn render_settings_view(
                                 .gap(px(4.0))
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .text_color(theme.text_secondary)
-                                        .child("Output Device"),
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_secondary)
+                                                .child("Output Device"),
+                                        )
+                                        .when_some(state.audio_status_notice.as_ref(), |el, msg| {
+                                            el.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.accent_primary)
+                                                    .child(msg.clone()),
+                                            )
+                                        }),
                                 )
                                 .children(device_rows),
                         ),
                 )
                 .child(
-                    section("Desktop Behavior").child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(16.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.text_primary)
-                                            .child("Close to System Tray"),
+                    section("Desktop Behavior")
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_primary)
+                                                .child("Close to System Tray"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_muted)
+                                                .child("Keep audio playing in the notification tray when clicking Close. Use Quit in the tray menu or Ctrl+Q to exit."),
+                                        ),
+                                )
+                                .child(
+                                    ToggleSwitch::new(
+                                        "toggle-close-to-tray",
+                                        state.config.close_to_tray,
                                     )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.text_muted)
-                                            .child("Keep audio playing in the notification tray when clicking Close. Use Quit in the tray menu or Ctrl+Q to exit."),
-                                    ),
-                            )
-                            .child(
-                                ToggleSwitch::new("toggle-close-to-tray", state.config.close_to_tray)
                                     .on_toggle(move |_, _, cx| {
                                         e_close_tray.update(cx, |s, cx| {
                                             s.set_close_to_tray(!s.config.close_to_tray, cx)
                                         });
                                     }),
-                            ),
-                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_primary)
+                                                .child("Windows File Associations"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_muted)
+                                                .child("Register Orien in Windows Open With and Default Apps for FLAC, MP3, M4A, WAV, OGG, Opus, and M3U8 (per-user, no admin required)."),
+                                        )
+                                        .when_some(state.file_assoc_notice.as_ref(), |el, msg| {
+                                            el.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.accent_primary)
+                                                    .child(msg.clone()),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    Button::new(
+                                        "btn-file-assoc",
+                                        if state.file_assoc_registered {
+                                            "Unregister"
+                                        } else {
+                                            "Register"
+                                        },
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        e_file_assoc.update(cx, |s, cx| {
+                                            s.toggle_file_associations(cx);
+                                        });
+                                    }),
+                                ),
+                        ),
+                )
+                .child(
+                    section("Global Hotkeys")
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_primary)
+                                                .child("Enable Global System Hotkeys"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_muted)
+                                                .child("Control playback from anywhere on Windows, even when Orien is minimized or unfocused."),
+                                        ),
+                                )
+                                .child(
+                                    ToggleSwitch::new(
+                                        "toggle-global-hotkeys",
+                                        state.config.hotkeys.enabled,
+                                    )
+                                    .on_toggle(move |_, _, cx| {
+                                        e_hotkeys_en.update(cx, |s, cx| s.toggle_global_hotkeys(cx));
+                                    }),
+                                ),
+                        )
+                        .children(HotkeyAction::ALL.into_iter().enumerate().map(|(idx, action)| {
+                            let is_recording = state.recording_hotkey == Some(action);
+                            let binding = state.config.hotkeys.get(action);
+                            let conflict = state.hotkey_conflicts.get(&action).cloned();
+                            let pill_label = if is_recording {
+                                "Press keys... (Esc to cancel)".to_string()
+                            } else if let Some(b) = binding {
+                                b.display_label()
+                            } else {
+                                "Unbound".to_string()
+                            };
+                            let e_rec = entity.clone();
+                            let e_clr = entity.clone();
+
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.0))
+                                .py(px(4.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_primary)
+                                                .child(action.label()),
+                                        )
+                                        .when_some(conflict, |el, err| {
+                                            el.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(gpui::rgb(0xE05252))
+                                                    .child(format!("Conflict: {err}")),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .id(("hotkey-pill", idx))
+                                                .px(px(10.0))
+                                                .py(px(5.0))
+                                                .rounded(px(6.0))
+                                                .text_xs()
+                                                .cursor_pointer()
+                                                .bg(if is_recording {
+                                                    theme.accent_muted
+                                                } else {
+                                                    theme.surface_elevated
+                                                })
+                                                .border_1()
+                                                .border_color(if is_recording {
+                                                    theme.accent_primary
+                                                } else {
+                                                    theme.border_subtle
+                                                })
+                                                .text_color(if is_recording {
+                                                    theme.accent_primary
+                                                } else if binding.is_some() {
+                                                    theme.text_primary
+                                                } else {
+                                                    theme.text_muted
+                                                })
+                                                .hover(|s| s.bg(theme.surface_hover))
+                                                .on_click(move |_, _, cx| {
+                                                    e_rec.update(cx, |s, cx| {
+                                                        if s.recording_hotkey == Some(action) {
+                                                            s.cancel_recording_hotkey(cx);
+                                                        } else {
+                                                            s.start_recording_hotkey(action, cx);
+                                                        }
+                                                    });
+                                                })
+                                                .child(pill_label),
+                                        )
+                                        .when(binding.is_some(), |el| {
+                                            el.child(
+                                                Button::new(("hotkey-clear", idx), "Clear")
+                                                    .on_click(move |_, _, cx| {
+                                                        e_clr.update(cx, |s, cx| {
+                                                            s.set_hotkey_binding(action, None, cx);
+                                                        });
+                                                    }),
+                                            )
+                                        }),
+                                )
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .pt(px(4.0))
+                                .child(
+                                    Button::new("hotkey-reset-defaults", "Reset Defaults")
+                                        .on_click(move |_, _, cx| {
+                                            e_hotkeys_reset.update(cx, |s, cx| {
+                                                s.reset_hotkeys_to_default(cx);
+                                            });
+                                        }),
+                                ),
+                        ),
                 )
                 .child(
                     section("Lyrics").child(
@@ -642,6 +857,10 @@ pub fn render_settings_view(
 trait WhenExt: Sized {
     fn when(self, condition: bool, f: impl FnOnce(Self) -> Self) -> Self {
         if condition { f(self) } else { self }
+    }
+
+    fn when_some<T>(self, opt: Option<T>, f: impl FnOnce(Self, T) -> Self) -> Self {
+        if let Some(v) = opt { f(self, v) } else { self }
     }
 }
 

@@ -143,6 +143,28 @@ impl OrienShell {
                             }
                         }
                     }
+
+                    let should_toggle_mini = shell.state.update(cx, |s, _| {
+                        let v = s.pending_mini_player_toggle;
+                        s.pending_mini_player_toggle = false;
+                        v
+                    });
+                    if should_toggle_mini {
+                        let mini_active = shell.state.read(cx).mini_player_active;
+                        if mini_active {
+                            let raw = shell.state.update(cx, |s, cx| {
+                                s.mini_player_active = false;
+                                cx.notify();
+                                s.raw_hwnd
+                            });
+                            show_and_focus_window(raw);
+                            win.activate_window();
+                        } else {
+                            shell
+                                .state
+                                .update(cx, |s, cx| s.request_mini_player(win, cx));
+                        }
+                    }
                 });
 
                 if res.is_err() {
@@ -165,6 +187,32 @@ impl OrienShell {
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
+
+        if let Some(recording_action) = self.state.read(cx).recording_hotkey {
+            if key == "escape" {
+                self.state.update(cx, |s, cx| s.cancel_recording_hotkey(cx));
+                return;
+            }
+            if matches!(
+                key,
+                "control" | "alt" | "shift" | "platform" | "meta" | "super"
+            ) {
+                return;
+            }
+            if let Some(key_name) = normalize_recorded_key(key) {
+                let binding = orien_core::HotkeyBinding {
+                    ctrl: mods.control,
+                    alt: mods.alt,
+                    shift: mods.shift,
+                    win: mods.platform,
+                    key: key_name,
+                };
+                self.state.update(cx, |s, cx| {
+                    s.set_hotkey_binding(recording_action, Some(binding), cx)
+                });
+            }
+            return;
+        }
 
         if key == "f11" {
             self.state
@@ -259,6 +307,11 @@ impl OrienShell {
                         let total = command_palette::palette_total_items(s);
                         if total > 0 {
                             s.palette_selected_index = (s.palette_selected_index + 1) % total;
+                            if let Some(row_idx) =
+                                command_palette::palette_row_index(s, s.palette_selected_index)
+                            {
+                                s.palette_scroll.scroll_to_item(row_idx);
+                            }
                             cx.notify();
                         }
                     });
@@ -273,6 +326,11 @@ impl OrienShell {
                             } else {
                                 s.palette_selected_index - 1
                             };
+                            if let Some(row_idx) =
+                                command_palette::palette_row_index(s, s.palette_selected_index)
+                            {
+                                s.palette_scroll.scroll_to_item(row_idx);
+                            }
                             cx.notify();
                         }
                     });
@@ -706,6 +764,33 @@ impl Render for OrienShell {
                 el.child(command_palette::render_command_palette(state, entity, cx))
             })
     }
+}
+
+fn normalize_recorded_key(key: &str) -> Option<String> {
+    let lower = key.trim().to_ascii_lowercase();
+    let mapped = match lower.as_str() {
+        " " | "space" => "Space".to_string(),
+        "left" => "Left".to_string(),
+        "right" => "Right".to_string(),
+        "up" => "Up".to_string(),
+        "down" => "Down".to_string(),
+        "enter" | "return" => "Enter".to_string(),
+        "tab" => "Tab".to_string(),
+        "backspace" => "Backspace".to_string(),
+        "delete" => "Delete".to_string(),
+        "home" => "Home".to_string(),
+        "end" => "End".to_string(),
+        "pageup" => "PageUp".to_string(),
+        "pagedown" => "PageDown".to_string(),
+        "plus" | "=" => "Plus".to_string(),
+        "minus" | "-" => "Minus".to_string(),
+        s if s.starts_with('f') && s[1..].parse::<u8>().is_ok() => s.to_ascii_uppercase(),
+        s if s.len() == 1 && s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) => {
+            s.to_ascii_uppercase()
+        }
+        _ => return None,
+    };
+    Some(mapped)
 }
 
 trait WhenExt: Sized {

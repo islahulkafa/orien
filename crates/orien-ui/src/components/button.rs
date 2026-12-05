@@ -113,6 +113,7 @@ impl RenderOnce for IconButton {
 pub struct Button {
     id: ElementId,
     label: SharedString,
+    icon: Option<Icon>,
     primary: bool,
     on_click: Option<ClickHandler>,
 }
@@ -122,9 +123,15 @@ impl Button {
         Self {
             id: id.into(),
             label: label.into(),
+            icon: None,
             primary: false,
             on_click: None,
         }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     pub fn primary(mut self, primary: bool) -> Self {
@@ -173,10 +180,16 @@ impl RenderOnce for Button {
             .flex()
             .items_center()
             .justify_center()
+            .gap(px(6.0))
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
-            .active(|s| s.opacity(0.84))
-            .child(self.label);
+            .active(|s| s.opacity(0.84));
+
+        if let Some(icon) = self.icon {
+            el = el.child(icon.svg(13.0, fg));
+        }
+
+        el = el.child(self.label);
 
         if let Some(handler) = self.on_click {
             el = el.on_click(move |ev, win, cx| handler(ev, win, cx));

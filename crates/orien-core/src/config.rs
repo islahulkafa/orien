@@ -1,4 +1,7 @@
-use crate::{CoreError, CrossfadeConfig, EqConfig, OutputMode, RepeatMode, ReplayGainMode};
+use crate::{
+    CoreError, CrossfadeConfig, EqConfig, GlobalHotkeysConfig, OutputMode, RepeatMode,
+    ReplayGainMode,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -70,6 +73,7 @@ pub struct Config {
     pub has_saved_window_bounds: bool,
     pub enable_animated_gradient: bool,
     pub enable_visualizer: bool,
+    pub hotkeys: GlobalHotkeysConfig,
     pub window_bounds: WindowBoundsConfig,
 }
 
@@ -94,6 +98,7 @@ impl Default for Config {
             has_saved_window_bounds: false,
             enable_animated_gradient: true,
             enable_visualizer: true,
+            hotkeys: GlobalHotkeysConfig::default(),
             window_bounds: WindowBoundsConfig::default(),
         }
     }

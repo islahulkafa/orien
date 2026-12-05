@@ -1,4 +1,4 @@
-use crate::Theme;
+use crate::{Icon, Theme};
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, SharedString, Styled, Window, div, px,
@@ -12,6 +12,7 @@ pub struct TextInput {
     value: String,
     cursor: usize,
     placeholder: SharedString,
+    leading_icon: Option<Icon>,
     on_change: Option<ChangeCallback>,
     on_submit: Option<SubmitCallback>,
 }
@@ -23,9 +24,14 @@ impl TextInput {
             value: String::new(),
             cursor: 0,
             placeholder: placeholder.into(),
+            leading_icon: None,
             on_change: None,
             on_submit: None,
         }
+    }
+
+    pub fn set_leading_icon(&mut self, icon: Option<Icon>) {
+        self.leading_icon = icon;
     }
 
     pub fn on_change(mut self, cb: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
@@ -187,9 +193,13 @@ impl Render for TextInput {
             .border_color(border)
             .flex()
             .items_center()
+            .gap(px(8.0))
             .text_sm()
             .text_color(theme.text_primary)
             .overflow_hidden()
+            .when_some(self.leading_icon, |el, icon| {
+                el.child(icon.svg(14.0, theme.text_muted))
+            })
             .child(if self.value.is_empty() && !focused {
                 div()
                     .text_color(theme.text_muted)
@@ -212,6 +222,10 @@ impl Render for TextInput {
 trait WhenExt: Sized {
     fn when(self, condition: bool, f: impl FnOnce(Self) -> Self) -> Self {
         if condition { f(self) } else { self }
+    }
+
+    fn when_some<T>(self, opt: Option<T>, f: impl FnOnce(Self, T) -> Self) -> Self {
+        if let Some(v) = opt { f(self, v) } else { self }
     }
 }
 

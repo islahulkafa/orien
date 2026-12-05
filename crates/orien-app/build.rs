@@ -14,6 +14,10 @@ fn main() {
 
         let mut res = winresource::WindowsResource::new();
         res.set_icon(&ico_path.to_string_lossy());
+        res.set("ProductName", "Orien");
+        res.set("FileDescription", "Orien Music Player");
+        res.set("LegalCopyright", "Copyright (c) 2026 Islahul Kafa");
+        res.set("OriginalFilename", "orien.exe");
         res.compile()
             .expect("failed to compile Windows icon resource");
     }

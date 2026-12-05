@@ -367,3 +367,132 @@ pub struct Playlist {
     pub created_at: i64,
     pub updated_at: i64,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HotkeyAction {
+    PlayPause,
+    NextTrack,
+    PrevTrack,
+    Mute,
+    ToggleFavorite,
+    ToggleMiniPlayer,
+}
+
+impl HotkeyAction {
+    pub const ALL: [Self; 6] = [
+        Self::PlayPause,
+        Self::NextTrack,
+        Self::PrevTrack,
+        Self::Mute,
+        Self::ToggleFavorite,
+        Self::ToggleMiniPlayer,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PlayPause => "Play / Pause",
+            Self::NextTrack => "Next Track",
+            Self::PrevTrack => "Previous Track",
+            Self::Mute => "Toggle Mute",
+            Self::ToggleFavorite => "Toggle Favorite",
+            Self::ToggleMiniPlayer => "Toggle Mini Player",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HotkeyBinding {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    pub key: String,
+}
+
+impl HotkeyBinding {
+    pub fn ctrl_alt(key: &str) -> Self {
+        Self {
+            ctrl: true,
+            alt: true,
+            shift: false,
+            win: false,
+            key: key.to_string(),
+        }
+    }
+
+    pub fn display_label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl");
+        }
+        if self.alt {
+            parts.push("Alt");
+        }
+        if self.shift {
+            parts.push("Shift");
+        }
+        if self.win {
+            parts.push("Win");
+        }
+        let key_upper = match self.key.to_ascii_lowercase().as_str() {
+            "space" => "Space".to_string(),
+            "left" => "Left".to_string(),
+            "right" => "Right".to_string(),
+            "up" => "Up".to_string(),
+            "down" => "Down".to_string(),
+            other => other.to_ascii_uppercase(),
+        };
+        parts.push(&key_upper);
+        parts.join("+")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlobalHotkeysConfig {
+    pub enabled: bool,
+    pub play_pause: Option<HotkeyBinding>,
+    pub next_track: Option<HotkeyBinding>,
+    pub prev_track: Option<HotkeyBinding>,
+    pub mute: Option<HotkeyBinding>,
+    pub toggle_favorite: Option<HotkeyBinding>,
+    pub toggle_mini_player: Option<HotkeyBinding>,
+}
+
+impl Default for GlobalHotkeysConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            play_pause: Some(HotkeyBinding::ctrl_alt("space")),
+            next_track: Some(HotkeyBinding::ctrl_alt("right")),
+            prev_track: Some(HotkeyBinding::ctrl_alt("left")),
+            mute: Some(HotkeyBinding::ctrl_alt("m")),
+            toggle_favorite: Some(HotkeyBinding::ctrl_alt("f")),
+            toggle_mini_player: Some(HotkeyBinding::ctrl_alt("p")),
+        }
+    }
+}
+
+impl GlobalHotkeysConfig {
+    pub fn get(&self, action: HotkeyAction) -> Option<&HotkeyBinding> {
+        match action {
+            HotkeyAction::PlayPause => self.play_pause.as_ref(),
+            HotkeyAction::NextTrack => self.next_track.as_ref(),
+            HotkeyAction::PrevTrack => self.prev_track.as_ref(),
+            HotkeyAction::Mute => self.mute.as_ref(),
+            HotkeyAction::ToggleFavorite => self.toggle_favorite.as_ref(),
+            HotkeyAction::ToggleMiniPlayer => self.toggle_mini_player.as_ref(),
+        }
+    }
+
+    pub fn set(&mut self, action: HotkeyAction, binding: Option<HotkeyBinding>) {
+        match action {
+            HotkeyAction::PlayPause => self.play_pause = binding,
+            HotkeyAction::NextTrack => self.next_track = binding,
+            HotkeyAction::PrevTrack => self.prev_track = binding,
+            HotkeyAction::Mute => self.mute = binding,
+            HotkeyAction::ToggleFavorite => self.toggle_favorite = binding,
+            HotkeyAction::ToggleMiniPlayer => self.toggle_mini_player = binding,
+        }
+    }
+}

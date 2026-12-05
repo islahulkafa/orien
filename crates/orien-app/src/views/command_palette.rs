@@ -11,6 +11,39 @@ pub fn palette_total_items(state: &AppState) -> usize {
         + state.palette_results.artists.len()
 }
 
+pub fn palette_row_index(state: &AppState, item_index: usize) -> Option<usize> {
+    if item_index == 0 {
+        return (palette_total_items(state) > 0).then_some(0);
+    }
+    let tracks_len = state.palette_results.tracks.len();
+    let albums_len = state.palette_results.albums.len();
+    let artists_len = state.palette_results.artists.len();
+    let mut row_offset = 0_usize;
+    let mut remaining = item_index;
+
+    if tracks_len > 0 {
+        row_offset += 1;
+        if remaining < tracks_len {
+            return Some(row_offset + remaining);
+        }
+        row_offset += tracks_len;
+        remaining -= tracks_len;
+    }
+    if albums_len > 0 {
+        row_offset += 1;
+        if remaining < albums_len {
+            return Some(row_offset + remaining);
+        }
+        row_offset += albums_len;
+        remaining -= albums_len;
+    }
+    if artists_len > 0 && remaining < artists_len {
+        row_offset += 1;
+        return Some(row_offset + remaining);
+    }
+    None
+}
+
 pub fn activate_palette_index(
     state: &mut AppState,
     index: usize,
@@ -280,19 +313,13 @@ pub fn render_command_palette(
                 .flex_col()
                 .gap(px(10.0))
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(Icon::Search.svg(15.0, theme.text_muted))
-                        .child(div().flex_1().child(state.palette_input.clone())),
-                )
+                .child(div().w_full().child(state.palette_input.clone()))
                 .child(
                     div()
                         .id("palette-results-scroll")
                         .flex_1()
                         .overflow_y_scroll()
+                        .track_scroll(&state.palette_scroll)
                         .flex()
                         .flex_col()
                         .gap(px(2.0))

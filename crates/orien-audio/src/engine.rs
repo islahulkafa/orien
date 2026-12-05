@@ -14,7 +14,7 @@ use orien_core::{
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -52,6 +52,7 @@ pub enum AudioCommand {
     },
     SetAbLoop(Option<(u64, u64)>),
     SelectDevice(Option<String>),
+    RefreshDevices,
     Shutdown,
 }
 
@@ -59,6 +60,8 @@ pub enum AudioCommand {
 pub enum EngineEvent {
     TrackStarted(TrackId),
     PlaybackFinished,
+    DevicesUpdated(Vec<AudioDeviceInfo>),
+    DeviceRecovered { device_name: String, paused: bool },
     Error(String),
 }
 
@@ -109,12 +112,14 @@ impl AudioEngine {
         let tap_sample_rate = Arc::new(AtomicU32::new(44_100));
         let tap_sr_clone = Arc::clone(&tap_sample_rate);
         let source: Arc<dyn MediaSource> = Arc::new(LocalFileSource);
+        let watcher_cmd_tx = cmd_tx.clone();
 
         let worker = thread::Builder::new()
             .name("orien-audio-decoder".to_string())
             .spawn(move || {
                 run_audio_thread(
                     cmd_rx,
+                    watcher_cmd_tx,
                     event_tx,
                     telemetry_clone,
                     signal_clone,
@@ -211,6 +216,7 @@ struct CrossfadeIncoming {
 #[allow(clippy::too_many_arguments)]
 fn run_audio_thread(
     cmd_rx: Receiver<AudioCommand>,
+    watcher_cmd_tx: Sender<AudioCommand>,
     event_tx: Sender<EngineEvent>,
     telemetry: Arc<AtomicTelemetry>,
     signal_path: Arc<std::sync::RwLock<SignalPath>>,
@@ -232,6 +238,49 @@ fn run_audio_thread(
         usize,
     )> = None;
 
+    let stream_broken = Arc::new(AtomicBool::new(false));
+
+    struct WatcherGuard(Arc<AtomicBool>);
+    impl Drop for WatcherGuard {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let watcher_stop = Arc::new(AtomicBool::new(false));
+    let _watcher_guard = WatcherGuard(Arc::clone(&watcher_stop));
+    {
+        let watcher_stop_clone = Arc::clone(&watcher_stop);
+        let watcher_event_tx = event_tx.clone();
+        let _ = thread::Builder::new()
+            .name("orien-audio-hotplug".to_string())
+            .spawn(move || {
+                let mut last_sig: Vec<(String, bool)> = list_output_devices()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|d| (d.name, d.is_default))
+                    .collect();
+                while !watcher_stop_clone.load(Ordering::Acquire) {
+                    for _ in 0..6 {
+                        if watcher_stop_clone.load(Ordering::Acquire) {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                    if let Ok(devs) = list_output_devices() {
+                        let sig: Vec<(String, bool)> = devs
+                            .iter()
+                            .map(|d| (d.name.clone(), d.is_default))
+                            .collect();
+                        if sig != last_sig {
+                            last_sig = sig;
+                            let _ = watcher_event_tx.send(EngineEvent::DevicesUpdated(devs));
+                            let _ = watcher_cmd_tx.send(AudioCommand::RefreshDevices);
+                        }
+                    }
+                }
+            });
+    }
+
     let open_device = |pref: Option<&str>,
                        mode: OutputMode,
                        target_sr: Option<u32>,
@@ -245,6 +294,7 @@ fn run_audio_thread(
         ),
         AudioError,
     > {
+        stream_broken.store(false, Ordering::Release);
         // Initial ring capacity sized up to 192kHz stereo * 350ms, capped cleanly.
         let cap = ((192_000 * 2 * RING_DURATION_MS) / 1_000).min(MAX_PREALLOC_SAMPLES);
         let (pcm_tx, pcm_rx) = RingBuffer::<f32>::new(cap);
@@ -260,6 +310,7 @@ fn run_audio_thread(
             tap_tx,
             Arc::clone(&telemetry),
             cap,
+            Arc::clone(&stream_broken),
         )?;
         tap_sample_rate.store(handle.sample_rate, Ordering::Release);
         if let Ok(mut guard) = tap_rx_slot.lock() {
@@ -301,6 +352,61 @@ fn run_audio_thread(
     let mut ab_loop: Option<(u64, u64)> = None;
 
     loop {
+        if stream_broken.swap(false, Ordering::AcqRel) {
+            let was_playing = telemetry.playback_state() == PlaybackState::Playing;
+            let pos_ms = telemetry.position_ms();
+            if current.is_some() {
+                telemetry.set_playback_state(PlaybackState::Paused);
+            } else {
+                telemetry.set_playback_state(PlaybackState::Stopped);
+            }
+            output_opt = None;
+            xfade_incoming = None;
+            xfade_mixer.reset();
+            pending_out.clear();
+            pending_offset = 0;
+
+            let target_sr = current.as_ref().map(|c| c.decoder.info().sample_rate);
+            let target_ch = current.as_ref().map(|c| c.decoder.info().channels);
+            match open_device(None, output_mode, target_sr, target_ch) {
+                Ok(opened) => {
+                    let recovered_name = opened.0.device_name.clone();
+                    if let Some(ref mut cur) = current {
+                        let _ = cur.decoder.seek_ms(pos_ms);
+                        cur.decoded_source_frames =
+                            (pos_ms * cur.decoder.info().sample_rate as u64) / 1_000;
+                        written_stream_frames = telemetry.stream_frames.load(Ordering::Acquire);
+                        telemetry.set_position_ms(pos_ms, opened.0.sample_rate);
+                        resampler = configure_resampler(
+                            cur.decoder.info().sample_rate,
+                            opened.0.sample_rate,
+                            opened.0.channels,
+                        );
+                        eq_stage.configure(opened.0.sample_rate, opened.0.channels);
+                        limiter_stage.configure(opened.0.sample_rate, opened.0.channels);
+                        update_signal_path(
+                            &signal_path,
+                            &cur.track,
+                            &cur.decoder,
+                            Some(&opened.0),
+                            &rg_stage,
+                            &eq_config,
+                            &crossfade_config,
+                            resampler.is_some(),
+                        );
+                    }
+                    output_opt = Some(opened);
+                    let _ = event_tx.send(EngineEvent::DeviceRecovered {
+                        device_name: recovered_name,
+                        paused: was_playing,
+                    });
+                }
+                Err(e) => {
+                    let _ = event_tx.send(EngineEvent::Error(e.to_string()));
+                }
+            }
+        }
+
         // Check if RT callback crossed a gapless boundary
         let rt_track_id = telemetry.current_track_id.load(Ordering::Acquire);
         if rt_track_id != 0 && rt_track_id != last_reported_track_id {
@@ -435,6 +541,88 @@ fn run_audio_thread(
                             decoder: dec,
                             decoded_source_frames: 0,
                         });
+                    }
+                }
+                AudioCommand::RefreshDevices => {
+                    if let Ok(devs) = list_output_devices() {
+                        let should_switch = if let Some(ref pref) = preferred_device {
+                            let pref_available = devs.iter().any(|d| d.name == *pref);
+                            let on_pref = output_opt
+                                .as_ref()
+                                .is_some_and(|o| o.0.device_name == *pref);
+                            pref_available && !on_pref
+                        } else {
+                            let default_name =
+                                devs.iter().find(|d| d.is_default).map(|d| d.name.as_str());
+                            let current_name =
+                                output_opt.as_ref().map(|o| o.0.device_name.as_str());
+                            output_opt.is_none()
+                                || (default_name.is_some() && default_name != current_name)
+                        };
+
+                        if should_switch {
+                            let was_playing = telemetry.playback_state() == PlaybackState::Playing;
+                            let pos_ms = telemetry.position_ms();
+                            telemetry.set_playback_state(PlaybackState::Stopped);
+                            output_opt = None;
+                            xfade_incoming = None;
+                            xfade_mixer.reset();
+                            pending_out.clear();
+                            pending_offset = 0;
+
+                            let target_sr = current.as_ref().map(|c| c.decoder.info().sample_rate);
+                            let target_ch = current.as_ref().map(|c| c.decoder.info().channels);
+                            match open_device(
+                                preferred_device.as_deref(),
+                                output_mode,
+                                target_sr,
+                                target_ch,
+                            ) {
+                                Ok(opened) => {
+                                    let recovered_name = opened.0.device_name.clone();
+                                    if let Some(ref mut cur) = current {
+                                        let _ = cur.decoder.seek_ms(pos_ms);
+                                        cur.decoded_source_frames = (pos_ms
+                                            * cur.decoder.info().sample_rate as u64)
+                                            / 1_000;
+                                        written_stream_frames =
+                                            telemetry.stream_frames.load(Ordering::Acquire);
+                                        telemetry.set_position_ms(pos_ms, opened.0.sample_rate);
+                                        resampler = configure_resampler(
+                                            cur.decoder.info().sample_rate,
+                                            opened.0.sample_rate,
+                                            opened.0.channels,
+                                        );
+                                        eq_stage.configure(opened.0.sample_rate, opened.0.channels);
+                                        limiter_stage
+                                            .configure(opened.0.sample_rate, opened.0.channels);
+                                        update_signal_path(
+                                            &signal_path,
+                                            &cur.track,
+                                            &cur.decoder,
+                                            Some(&opened.0),
+                                            &rg_stage,
+                                            &eq_config,
+                                            &crossfade_config,
+                                            resampler.is_some(),
+                                        );
+                                        telemetry.set_playback_state(if was_playing {
+                                            PlaybackState::Playing
+                                        } else {
+                                            PlaybackState::Paused
+                                        });
+                                    }
+                                    output_opt = Some(opened);
+                                    let _ = event_tx.send(EngineEvent::DeviceRecovered {
+                                        device_name: recovered_name,
+                                        paused: false,
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = event_tx.send(EngineEvent::Error(e.to_string()));
+                                }
+                            }
+                        }
                     }
                 }
                 AudioCommand::SelectDevice(dev) => {

@@ -1,0 +1,95 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag/version (e.g. v0.0.1-beta)"
+        required: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve version and validate tag
+        id: meta
+        shell: pwsh
+        run: |
+          $rawTag = if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.tag }}") {
+            "${{ inputs.tag }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          $ver = $rawTag.TrimStart("v")
+          $cargoToml = Get-Content "Cargo.toml" -Raw
+          if ($cargoToml -match '(?m)^\s*version\s*=\s*"([^"]+)"') {
+            $cargoVer = $Matches[1]
+          } else {
+            throw "Failed to parse version from Cargo.toml"
+          }
+          if ($rawTag.StartsWith("v") -and $ver -ne $cargoVer) {
+            throw "Tag version ($ver) does not match Cargo.toml ($cargoVer)"
+          }
+          $isPre = if ($ver.Contains("-")) { "true" } else { "false" }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Build Windows portable ZIP and Inno Setup installer
+        shell: pwsh
+        run: ./packaging/windows/build-release.ps1 -Version "${{ steps.meta.outputs.version }}"
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $lines = Get-Content "CHANGELOG.md"
+          $capture = $false
+          $notes = @()
+          foreach ($line in $lines) {
+            if ($line -match "^## \[$ver\]") {
+              $capture = $true
+              continue
+            }
+            if ($capture -and $line -match "^## \[") {
+              break
+            }
+            if ($capture) {
+              $notes += $line
+            }
+          }
+          if ($notes.Count -eq 0) {
+            $notes = @("Release v$ver")
+          }
+          $notes | Set-Content -Path "dist/RELEASE_NOTES.md" -Encoding UTF8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Orien ${{ steps.meta.outputs.tag }}
+          body_path: dist/RELEASE_NOTES.md
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          files: |
+            dist/*.zip
+            dist/*.exe
+            dist/SHA256SUMS.txt

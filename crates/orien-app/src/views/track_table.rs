@@ -1,9 +1,9 @@
 use crate::state::{AppState, TrackContextMenu};
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px, uniform_list,
+    AnyElement, App, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, px, uniform_list,
 };
-use orien_core::{Track, TrackId};
+use orien_core::{PlaybackState, Track, TrackId};
 use orien_library::TrackSort;
 use orien_ui::{Button, Icon, IconButton, Theme, format_duration_ms};
 use std::sync::Arc;
@@ -26,10 +26,14 @@ pub fn render_track_table(
     let accent = theme.accent_primary;
 
     let active_id: Option<TrackId> = state.active_track.as_ref().map(|t| t.id);
+    let playback_playing = state.playback_state == PlaybackState::Playing;
+    let position_ms = state.position_ms;
     let selected_idx = state.selected_track_index;
     let track_count = tracks.len();
     let tracks_arc = Arc::clone(tracks);
+    let tracks_for_shuffle = Arc::clone(tracks);
     let entity_for_list = entity.clone();
+    let e_shuffle = entity.clone();
     let e_empty_add = entity.clone();
 
     let header_sort = |label: &'static str,
@@ -114,9 +118,26 @@ pub fn render_track_table(
                 )
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(text_muted)
-                        .child(format!("{track_count} tracks")),
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(text_muted)
+                                .child(format!("{track_count} tracks")),
+                        )
+                        .when(track_count > 0, |el| {
+                            el.child(
+                                Button::new("tracks-shuffle-btn", "Shuffle")
+                                    .icon(Icon::Shuffle)
+                                    .on_click(move |_, _, cx| {
+                                        e_shuffle.update(cx, |s, cx| {
+                                            s.shuffle_play_tracks(&tracks_for_shuffle, cx);
+                                        });
+                                    }),
+                            )
+                        }),
                 ),
         )
         .child(
@@ -281,9 +302,19 @@ pub fn render_track_table(
                                     div()
                                         .w(px(32.0))
                                         .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
                                         .text_xs()
                                         .text_color(if is_playing { accent } else { text_muted })
-                                        .child(if is_playing { "▶".into() } else { num_str }),
+                                        .child(if is_playing {
+                                            render_active_track_indicator(
+                                                playback_playing,
+                                                position_ms,
+                                                accent,
+                                            )
+                                        } else {
+                                            num_str.into_any_element()
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -370,3 +401,44 @@ trait WhenExt: Sized {
 }
 
 impl<T> WhenExt for T {}
+
+pub fn render_active_track_indicator(
+    is_playing: bool,
+    position_ms: u64,
+    accent: Hsla,
+) -> AnyElement {
+    if !is_playing {
+        return Icon::Pause.svg(12.0, accent).into_any_element();
+    }
+
+    let phase = (position_ms as f32) * 0.008;
+    let bar_h = |offset: f32| -> f32 { 3.0 + 9.0 * (0.5 + 0.5 * (phase + offset).sin()) };
+
+    div()
+        .h(px(13.0))
+        .flex()
+        .items_end()
+        .gap(px(2.0))
+        .child(
+            div()
+                .w(px(2.5))
+                .h(px(bar_h(0.0)))
+                .rounded(px(1.0))
+                .bg(accent),
+        )
+        .child(
+            div()
+                .w(px(2.5))
+                .h(px(bar_h(2.1)))
+                .rounded(px(1.0))
+                .bg(accent),
+        )
+        .child(
+            div()
+                .w(px(2.5))
+                .h(px(bar_h(4.2)))
+                .rounded(px(1.0))
+                .bg(accent),
+        )
+        .into_any_element()
+}

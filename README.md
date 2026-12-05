@@ -1,4 +1,4 @@
-# Orien
+# <img src="docs/assets/orien-logo.svg" width="36" height="36" alt="Orien logo" align="absmiddle" /> Orien
 
 [![Rust](https://img.shields.io/badge/Rust-1.90%2B-B85A1F?style=flat-square)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20WASAPI-2D3239?style=flat-square)](https://github.com/islahulkafa/orien)
@@ -6,6 +6,10 @@
 
 A bit-accurate desktop music player and local library manager written in Rust and GPUI.
 Built around a lock-free Symphonia and WASAPI Exclusive audio pipeline with EBU R128 loudness normalization, parametric EQ, and an FTS5-indexed SQLite library.
+
+![Orien Tracks View](docs/assets/tracks-preview.png)
+
+![Orien Fullscreen Now Playing](docs/assets/now-playing-preview.jpg)
 
 ---
 
@@ -32,7 +36,7 @@ Built around a lock-free Symphonia and WASAPI Exclusive audio pipeline with EBU 
 ```bash
 git clone https://github.com/islahulkafa/orien.git
 cd orien
-cargo run --release --bin orien-app
+cargo run --release --bin orien
 ```
 
 Run the workspace test suite:

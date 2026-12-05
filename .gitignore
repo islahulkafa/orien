@@ -1,4 +1,6 @@
 /target/
+/dist/
+/packaging/windows/orien.ico
 *.log
 .env
 .env.*

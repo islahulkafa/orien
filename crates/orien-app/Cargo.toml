@@ -6,6 +6,10 @@ version.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "orien"
+path = "src/main.rs"
+
 [lints]
 workspace = true
 

@@ -6,8 +6,9 @@ use orien_audio::{
 };
 use orien_core::{
     AbLoop, Album, AlbumId, Artist, ArtistId, AudioDeviceInfo, Config, EQ_BAND_COUNT, EqPreset,
-    FolderEntry, Lyrics, OutputMode, PlaybackQueue, PlaybackState, Playlist, PlaylistId,
-    ReplayGainMode, SessionState, SignalPath, ThemeMode, Track, TrackId, WAVEFORM_BINS,
+    FolderEntry, GlobalHotkeysConfig, HotkeyAction, HotkeyBinding, Lyrics, OutputMode,
+    PlaybackQueue, PlaybackState, Playlist, PlaylistId, ReplayGainMode, SessionState, SignalPath,
+    ThemeMode, Track, TrackId, WAVEFORM_BINS,
 };
 use orien_library::{
     AlbumTagUpdate, ArtSize, ArtworkCache, ArtworkEdit, AudioFileDetails, LibraryService,
@@ -17,9 +18,10 @@ use orien_library::{
     write_track_tags,
 };
 use orien_platform::{
-    AppPaths, IpcCommand, OsMediaBridge, OsMediaCommand, SingleInstanceGuard, SystemTrayBridge,
-    TrayCommand, apply_window_icon, pick_artwork_image_file, pick_m3u_export_file,
-    pick_m3u_import_file, pick_music_folder, tray_channel,
+    AppPaths, GlobalHotkeyBridge, IpcCommand, OsMediaBridge, OsMediaCommand, SingleInstanceGuard,
+    SystemTrayBridge, TrayCommand, apply_window_icon, is_file_associations_registered,
+    pick_artwork_image_file, pick_m3u_export_file, pick_m3u_import_file, pick_music_folder,
+    register_file_associations, tray_channel, unregister_file_associations,
 };
 use orien_ui::{TextInput, Theme, create_text_input};
 use std::collections::HashMap;
@@ -116,6 +118,14 @@ pub struct AppState {
     pub tray: Option<SystemTrayBridge>,
     pub tray_rx: Receiver<TrayCommand>,
     pub ipc_rx: Option<Receiver<IpcCommand>>,
+    pub hotkey_bridge: GlobalHotkeyBridge,
+    pub hotkey_rx: Receiver<HotkeyAction>,
+    pub hotkey_conflict_rx: Receiver<HashMap<HotkeyAction, String>>,
+    pub hotkey_conflicts: HashMap<HotkeyAction, String>,
+    pub recording_hotkey: Option<HotkeyAction>,
+    pub pending_mini_player_toggle: bool,
+    pub file_assoc_registered: bool,
+    pub file_assoc_notice: Option<String>,
     _single_instance: Option<SingleInstanceGuard>,
     pub raw_hwnd: Option<isize>,
     pub force_quit: bool,
@@ -171,6 +181,7 @@ pub struct AppState {
     pub playback_state: PlaybackState,
     pub position_ms: u64,
     pub audio_devices: Vec<AudioDeviceInfo>,
+    pub audio_status_notice: Option<String>,
     pub scan_progress: Option<ScanProgress>,
     pub scan_rx: Option<Receiver<ScanProgress>>,
     pub fs_change_rx: Option<Receiver<()>>,
@@ -184,6 +195,7 @@ pub struct AppState {
     pub tag_editor: Option<TagEditorState>,
     pub palette_results: SearchResults,
     pub palette_selected_index: usize,
+    pub palette_scroll: ScrollHandle,
     _search_task: Option<Task<()>>,
     _bounds_save_task: Option<Task<()>>,
     _tick_task: Option<Task<()>>,
@@ -226,6 +238,8 @@ impl AppState {
         let (tray_tx, tray_rx) = tray_channel();
         let tray = Some(SystemTrayBridge::start(tray_tx));
         let ipc_rx = single_instance.as_ref().map(|g| g.rx.clone());
+        let (hotkey_bridge, hotkey_rx, hotkey_conflict_rx) =
+            GlobalHotkeyBridge::start(config.hotkeys.clone());
 
         let mut queue = PlaybackQueue::new();
         queue.set_shuffle(config.shuffle);
@@ -233,6 +247,9 @@ impl AppState {
 
         let audio_devices = AudioEngine::list_devices().unwrap_or_default();
         let palette_input = create_text_input(cx, "Search tracks, albums, artists...");
+        palette_input.update(cx, |input, _| {
+            input.set_leading_icon(Some(orien_ui::Icon::Search))
+        });
         let eq_preset_input = create_text_input(cx, "New preset name...");
         let playlist_modal_input = create_text_input(cx, "Playlist name...");
 
@@ -247,6 +264,14 @@ impl AppState {
             tray,
             tray_rx,
             ipc_rx,
+            hotkey_bridge,
+            hotkey_rx,
+            hotkey_conflict_rx,
+            hotkey_conflicts: HashMap::new(),
+            recording_hotkey: None,
+            pending_mini_player_toggle: false,
+            file_assoc_registered: is_file_associations_registered(),
+            file_assoc_notice: None,
             _single_instance: single_instance,
             raw_hwnd,
             force_quit: false,
@@ -298,6 +323,7 @@ impl AppState {
             playback_state: PlaybackState::Stopped,
             position_ms: 0,
             audio_devices,
+            audio_status_notice: None,
             scan_progress: None,
             scan_rx: None,
             fs_change_rx: None,
@@ -310,6 +336,7 @@ impl AppState {
             tag_editor: None,
             palette_results: SearchResults::default(),
             palette_selected_index: 0,
+            palette_scroll: ScrollHandle::new(),
             _search_task: None,
             _bounds_save_task: None,
             _tick_task: None,
@@ -827,7 +854,17 @@ impl AppState {
         self.queue.set_shuffle(true);
         self.config.shuffle = true;
         let _ = self.config.save(&self.paths.config_file);
-        self.play_tracks_at(list, 0, cx);
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9e37_79b9_7f4a_7c15);
+        let mut x = nanos ^ (list.len() as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        x ^= x >> 33;
+        let start_idx = (x as usize) % list.len();
+        self.play_tracks_at(list, start_idx, cx);
     }
 
     pub fn jump_queue(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -2377,6 +2414,7 @@ impl AppState {
         let q = query.to_string();
         let lib = self.library.clone();
         self.palette_selected_index = 0;
+        self.palette_scroll.set_offset(Point::default());
 
         self._search_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -2390,6 +2428,7 @@ impl AppState {
                 let _ = this.update(cx, |s, cx| {
                     s.palette_results = results;
                     s.palette_selected_index = 0;
+                    s.palette_scroll.set_offset(Point::default());
                     cx.notify();
                 });
             }
@@ -2399,6 +2438,7 @@ impl AppState {
     pub fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_command_palette = true;
         self.palette_selected_index = 0;
+        self.palette_scroll.set_offset(Point::default());
         let q = self.palette_input.read(cx).text().to_string();
         self.update_palette_search(&q, cx);
         let focus = self.palette_input.read(cx).focus_handle.clone();
@@ -2561,8 +2601,49 @@ impl AppState {
                                 state.sync_tray_state();
                                 dirty = true;
                             }
+                            EngineEvent::DevicesUpdated(devices) => {
+                                state.audio_devices = devices;
+                                dirty = true;
+                            }
+                            EngineEvent::DeviceRecovered {
+                                device_name,
+                                paused,
+                            } => {
+                                state.audio_status_notice = Some(if paused {
+                                    format!("Switched to {device_name} (paused)")
+                                } else {
+                                    format!("Switched to {device_name}")
+                                });
+                                if let Ok(devs) = AudioEngine::list_devices() {
+                                    state.audio_devices = devs;
+                                }
+                                dirty = true;
+                            }
                             EngineEvent::Error(err) => {
                                 tracing::error!("audio engine error: {err}");
+                            }
+                        }
+                    }
+
+                    while let Ok(conflicts) = state.hotkey_conflict_rx.try_recv() {
+                        state.hotkey_conflicts = conflicts;
+                        dirty = true;
+                    }
+
+                    while let Ok(action) = state.hotkey_rx.try_recv() {
+                        match action {
+                            HotkeyAction::PlayPause => state.toggle_play_pause(cx),
+                            HotkeyAction::NextTrack => state.next_track(cx),
+                            HotkeyAction::PrevTrack => state.prev_track(cx),
+                            HotkeyAction::Mute => state.toggle_mute(cx),
+                            HotkeyAction::ToggleFavorite => {
+                                if let Some(id) = state.active_track.as_ref().map(|t| t.id) {
+                                    state.toggle_favorite(id, cx);
+                                }
+                            }
+                            HotkeyAction::ToggleMiniPlayer => {
+                                state.pending_mini_player_toggle = true;
+                                dirty = true;
                             }
                         }
                     }
@@ -2669,6 +2750,78 @@ impl AppState {
             }
         });
         self._tick_task = Some(task);
+    }
+
+    pub fn toggle_global_hotkeys(&mut self, cx: &mut Context<Self>) {
+        self.config.hotkeys.enabled = !self.config.hotkeys.enabled;
+        self.hotkey_bridge.apply(self.config.hotkeys.clone());
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn start_recording_hotkey(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
+        self.recording_hotkey = Some(action);
+        cx.notify();
+    }
+
+    pub fn cancel_recording_hotkey(&mut self, cx: &mut Context<Self>) {
+        if self.recording_hotkey.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn set_hotkey_binding(
+        &mut self,
+        action: HotkeyAction,
+        binding: Option<HotkeyBinding>,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.hotkeys.set(action, binding);
+        self.recording_hotkey = None;
+        self.hotkey_bridge.apply(self.config.hotkeys.clone());
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn reset_hotkeys_to_default(&mut self, cx: &mut Context<Self>) {
+        let enabled = self.config.hotkeys.enabled;
+        self.config.hotkeys = GlobalHotkeysConfig {
+            enabled,
+            ..GlobalHotkeysConfig::default()
+        };
+        self.recording_hotkey = None;
+        self.hotkey_bridge.apply(self.config.hotkeys.clone());
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn toggle_file_associations(&mut self, cx: &mut Context<Self>) {
+        if self.file_assoc_registered {
+            match unregister_file_associations() {
+                Ok(()) => {
+                    self.file_assoc_registered = false;
+                    self.file_assoc_notice =
+                        Some("Removed per-user Windows file associations.".to_string());
+                }
+                Err(e) => {
+                    self.file_assoc_notice = Some(format!("Failed to unregister: {e}"));
+                }
+            }
+        } else {
+            match register_file_associations() {
+                Ok(()) => {
+                    self.file_assoc_registered = true;
+                    self.file_assoc_notice = Some(
+                        "Registered audio formats with Windows (Open With / Default Apps)."
+                            .to_string(),
+                    );
+                }
+                Err(e) => {
+                    self.file_assoc_notice = Some(format!("Failed to register: {e}"));
+                }
+            }
+        }
+        cx.notify();
     }
 }
 

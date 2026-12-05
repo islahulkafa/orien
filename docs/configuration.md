@@ -26,7 +26,7 @@ Orien stores user settings at `%APPDATA%\orien\Orien\config\config.toml`. Missin
 | `has_saved_window_bounds` | `bool` | `false` | Whether window position and size have been persisted |
 
 <details>
-<summary><strong>Nested configuration sections ([eq], [crossfade], [window_bounds])</strong></summary>
+<summary><strong>Nested configuration sections ([eq], [crossfade], [hotkeys], [window_bounds])</strong></summary>
 
 | Section / Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
@@ -38,6 +38,13 @@ Orien stores user settings at `%APPDATA%\orien\Orien\config\config.toml`. Missin
 | `crossfade.enabled` | `bool` | `false` | Enable equal-power crossfade |
 | `crossfade.duration_secs` | `float` | `4.0` | Crossfade length (`1.0` to `12.0` s) |
 | `crossfade.album_aware` | `bool` | `true` | Keep consecutive tracks from the same album gapless |
+| `hotkeys.enabled` | `bool` | `true` | Enable global Windows system hotkeys (`RegisterHotKey`) |
+| `hotkeys.play_pause` | `HotkeyBinding?` | `Ctrl+Alt+Space` | Global play/pause shortcut |
+| `hotkeys.next_track` | `HotkeyBinding?` | `Ctrl+Alt+Right` | Global next track shortcut |
+| `hotkeys.prev_track` | `HotkeyBinding?` | `Ctrl+Alt+Left` | Global previous track shortcut |
+| `hotkeys.mute` | `HotkeyBinding?` | `Ctrl+Alt+M` | Global mute toggle shortcut |
+| `hotkeys.toggle_favorite` | `HotkeyBinding?` | `Ctrl+Alt+F` | Global favorite toggle shortcut |
+| `hotkeys.toggle_mini_player` | `HotkeyBinding?` | `Ctrl+Alt+P` | Global mini player toggle shortcut |
 | `window_bounds.x` / `y` | `float` | `120.0` / `80.0` | Last windowed origin |
 | `window_bounds.width` / `height` | `float` | `1280.0` / `820.0` | Last windowed dimensions |
 | `window_bounds.maximized` | `bool` | `false` | Restore window maximized |

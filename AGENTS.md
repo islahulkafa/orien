@@ -20,8 +20,8 @@
 ## Key Commands
 
 - Build workspace: `cargo build --workspace`
-- Build app binary: `cargo build --bin orien-app`
-- Run application: `cargo run --bin orien-app`
+- Build app binary: `cargo build --bin orien`
+- Run application: `cargo run --bin orien`
 - Run all workspace tests: `cargo test --workspace`
 - Run crate tests: `cargo test -p orien-library`
 - Run single test: `cargo test -p orien-library playlists_crud_and_reorder_work`
@@ -86,7 +86,7 @@ if let Some(path) = pick_m3u_import_file() { self.import_m3u_path(path, cx); }
 All four checks must exit with code `0` before claiming a change is complete:
 
 ```powershell
-cargo fmt --all; if ($?) { cargo clippy --workspace --all-targets -- -D warnings }; if ($?) { cargo test --workspace }; if ($?) { cargo build --bin orien-app }
+cargo fmt --all; if ($?) { cargo clippy --workspace --all-targets -- -D warnings }; if ($?) { cargo test --workspace }; if ($?) { cargo build --bin orien }
 ```
 
 - Commits must use a single-line imperative header (`<= 72` characters, no conventional prefixes, no body).

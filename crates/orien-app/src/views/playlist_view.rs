@@ -3,7 +3,7 @@ use gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
 };
-use orien_core::{PlaylistId, Track, TrackId};
+use orien_core::{PlaybackState, PlaylistId, Track, TrackId};
 use orien_ui::{Button, Icon, IconButton, Theme, format_duration_ms};
 use std::sync::Arc;
 
@@ -79,6 +79,8 @@ pub fn render_playlist_detail(
     let entries = Arc::clone(&state.playlist_detail_tracks);
     let tracks_vec: Arc<Vec<Track>> = Arc::new(entries.iter().map(|e| e.track.clone()).collect());
     let active_id: Option<TrackId> = state.active_track.as_ref().map(|t| t.id);
+    let playback_playing = state.playback_state == PlaybackState::Playing;
+    let position_ms = state.position_ms;
 
     let e_play = entity.clone();
     let e_shuffle = entity.clone();
@@ -324,9 +326,19 @@ pub fn render_playlist_detail(
                                 .child(
                                     div()
                                         .w(px(28.0))
+                                        .flex()
+                                        .items_center()
                                         .text_xs()
                                         .text_color(if is_playing { accent } else { text_muted })
-                                        .child(format!("{}", idx + 1)),
+                                        .child(if is_playing {
+                                            crate::views::track_table::render_active_track_indicator(
+                                                playback_playing,
+                                                position_ms,
+                                                accent,
+                                            )
+                                        } else {
+                                            format!("{}", idx + 1).into_any_element()
+                                        }),
                                 )
                                 .child(
                                     div()

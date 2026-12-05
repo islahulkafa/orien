@@ -6,7 +6,7 @@ use cpal::{SampleFormat, Stream, StreamConfig};
 use orien_core::{AudioDeviceInfo, OutputMode, PlaybackState};
 use rtrb::{Consumer, Producer};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub enum StreamBackend {
     Cpal(Stream),
@@ -66,6 +66,7 @@ pub fn open_output_stream(
     mut tap_tx: Producer<f32>,
     telemetry: Arc<AtomicTelemetry>,
     ring_capacity_samples: usize,
+    stream_broken: Arc<AtomicBool>,
 ) -> Result<OutputStreamHandle, AudioError> {
     let mut fallback_reason: Option<String> = None;
 
@@ -80,6 +81,7 @@ pub fn open_output_stream(
             tap_tx,
             Arc::clone(&telemetry),
             ring_capacity_samples,
+            Arc::clone(&stream_broken),
         ) {
             Ok((handle, device_name, sample_rate, channels, bit_depth)) => {
                 return Ok(OutputStreamHandle {
@@ -140,8 +142,9 @@ pub fn open_output_stream(
     let mut pending_boundary: Option<TrackBoundary> = None;
     let mut consumed_stream_frames: u64 = 0;
 
-    let err_fn = |err| {
+    let err_fn = move |err| {
         tracing::error!("audio output stream error: {err}");
+        stream_broken.store(true, Ordering::Release);
     };
 
     let stream = match sample_format {
