@@ -42,3 +42,33 @@ pub fn pick_artwork_image_file() -> Option<PathBuf> {
         .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
         .pick_file()
 }
+
+pub fn pick_eq_import_file() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Import EqualizerAPO / AutoEQ Profile")
+        .add_filter("EqualizerAPO Profiles", &["txt"])
+        .pick_file()
+}
+
+pub fn pick_eq_export_file(default_name: &str) -> Option<PathBuf> {
+    let sanitized: String = default_name
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let file_name = if sanitized.trim().is_empty() {
+        "parametric-eq.txt".to_string()
+    } else {
+        format!("{}.txt", sanitized.trim())
+    };
+    rfd::FileDialog::new()
+        .set_title("Export EqualizerAPO Profile")
+        .set_file_name(&file_name)
+        .add_filter("EqualizerAPO Profile", &["txt"])
+        .save_file()
+}

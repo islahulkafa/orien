@@ -1,5 +1,6 @@
 pub mod button;
 pub mod context_menu;
+pub mod eq_curve;
 pub mod input;
 pub mod slider;
 pub mod spectrum_bar;
@@ -10,6 +11,7 @@ pub mod waveform;
 
 pub use button::{Button, IconButton};
 pub use context_menu::ContextMenu;
+pub use eq_curve::EqCurveGraph;
 pub use input::{TextInput, create_text_input};
 pub use slider::Slider;
 pub use spectrum_bar::SpectrumBar;

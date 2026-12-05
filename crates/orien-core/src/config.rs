@@ -1,6 +1,7 @@
 use crate::{
-    CoreError, CrossfadeConfig, EqConfig, GlobalHotkeysConfig, OutputMode, RepeatMode,
-    ReplayGainMode,
+    AlbumSort, ArtistSort, BufferProfile, CoreError, CrossfadeConfig, DiscordRpcConfig, DitherMode,
+    DspConfig, EqConfig, GlobalHotkeysConfig, OutputMode, RepeatMode, ReplayGainMode,
+    ScrobbleConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -67,13 +68,21 @@ pub struct Config {
     pub show_queue_drawer: bool,
     pub enable_online_lyrics: bool,
     pub eq: EqConfig,
+    pub dsp: DspConfig,
     pub output_mode: OutputMode,
+    pub dither_mode: DitherMode,
+    pub buffer_profile: BufferProfile,
     pub crossfade: CrossfadeConfig,
     pub close_to_tray: bool,
+    pub enable_taskbar_controls: bool,
     pub has_saved_window_bounds: bool,
+    pub album_sort: AlbumSort,
+    pub artist_sort: ArtistSort,
     pub enable_animated_gradient: bool,
     pub enable_visualizer: bool,
     pub hotkeys: GlobalHotkeysConfig,
+    pub scrobble: ScrobbleConfig,
+    pub discord_rpc: DiscordRpcConfig,
     pub window_bounds: WindowBoundsConfig,
 }
 
@@ -92,13 +101,21 @@ impl Default for Config {
             show_queue_drawer: false,
             enable_online_lyrics: false,
             eq: EqConfig::default(),
+            dsp: DspConfig::default(),
             output_mode: OutputMode::default(),
+            dither_mode: DitherMode::default(),
+            buffer_profile: BufferProfile::default(),
             crossfade: CrossfadeConfig::default(),
             close_to_tray: false,
+            enable_taskbar_controls: true,
             has_saved_window_bounds: false,
+            album_sort: AlbumSort::default(),
+            artist_sort: ArtistSort::default(),
             enable_animated_gradient: true,
             enable_visualizer: true,
             hotkeys: GlobalHotkeysConfig::default(),
+            scrobble: ScrobbleConfig::default(),
+            discord_rpc: DiscordRpcConfig::default(),
             window_bounds: WindowBoundsConfig::default(),
         }
     }
@@ -166,6 +183,24 @@ mod tests {
         assert!(!loaded.has_saved_window_bounds);
         assert!(loaded.enable_animated_gradient);
         assert!(loaded.enable_visualizer);
+        assert!(!loaded.scrobble.listenbrainz.enabled);
+        assert_eq!(
+            loaded.scrobble.listenbrainz.api_url,
+            "https://api.listenbrainz.org"
+        );
+        assert!(!loaded.scrobble.lastfm.enabled);
+        assert!(!loaded.discord_rpc.enabled);
+        assert!(loaded.discord_rpc.fetch_online_artwork);
+        assert_eq!(loaded.eq.mode, crate::EqMode::Graphic);
+        assert!(!loaded.dsp.bypass_all);
+        assert!(!loaded.dsp.bs2b.enabled);
+        assert!(!loaded.dsp.mono_downmix);
+        assert_eq!(loaded.dsp.balance, 0.0);
+        assert_eq!(loaded.dither_mode, DitherMode::Auto);
+        assert_eq!(loaded.buffer_profile, BufferProfile::Balanced);
+        assert!(loaded.enable_taskbar_controls);
+        assert_eq!(loaded.album_sort, AlbumSort::TitleAsc);
+        assert_eq!(loaded.artist_sort, ArtistSort::NameAsc);
         let _ = fs::remove_dir_all(dir);
     }
 }

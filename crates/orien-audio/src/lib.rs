@@ -1,5 +1,7 @@
+pub mod bs2b;
 pub mod crossfade;
 pub mod decoder;
+pub mod dither;
 pub mod dsp;
 pub mod engine;
 pub mod eq;
@@ -14,10 +16,11 @@ pub mod spectrum;
 pub mod wasapi_exclusive;
 pub mod waveform;
 
+pub use bs2b::Bs2bStage;
 pub use crossfade::{CrossfadeMixer, should_crossfade};
-pub use dsp::{DspStage, ReplayGainStage, VolumeRamp};
+pub use dsp::{DspStage, ReplayGainStage, StereoStage, VolumeRamp};
 pub use engine::{AudioCommand, AudioEngine, EngineEvent};
-pub use eq::GraphicEqStage;
+pub use eq::{GraphicEqStage, ParametricEqStage};
 pub use error::AudioError;
 pub use limiter::SoftLimiterStage;
 pub use loudness::{

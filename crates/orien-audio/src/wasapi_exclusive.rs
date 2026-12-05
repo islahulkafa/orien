@@ -1,7 +1,9 @@
 use crate::AudioError;
+use crate::dither::TpdfDitherer;
 use crate::dsp::VolumeRamp;
 use crate::output::{fill_f32_buffer, fill_i16_buffer, fill_i24_packed_buffer, fill_i32_buffer};
 use crate::ring::{AtomicTelemetry, TrackBoundary};
+use orien_core::BufferProfile;
 use rtrb::{Consumer, Producer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,14 +38,15 @@ type OpenErr = Box<(
     Consumer<TrackBoundary>,
     Producer<f32>,
 )>;
-type InitResult = Result<(String, u32, u16, u16), OpenErr>;
-type OpenResult = Result<(WasapiExclusiveHandle, String, u32, u16, u16), OpenErr>;
+type InitResult = Result<(String, u32, u16, u16, f32), OpenErr>;
+type OpenResult = Result<(WasapiExclusiveHandle, String, u32, u16, u16, f32), OpenErr>;
 
 #[allow(clippy::too_many_arguments)]
 pub fn open_exclusive_stream(
     preferred_device: Option<&str>,
     target_sample_rate: u32,
     target_channels: u16,
+    buffer_profile: BufferProfile,
     pcm_rx: Consumer<f32>,
     boundary_rx: Consumer<TrackBoundary>,
     tap_tx: Producer<f32>,
@@ -64,6 +67,7 @@ pub fn open_exclusive_stream(
                 pref,
                 target_sample_rate.max(8_000),
                 target_channels.max(1),
+                buffer_profile,
                 pcm_rx,
                 boundary_rx,
                 tap_tx,
@@ -88,7 +92,7 @@ pub fn open_exclusive_stream(
     };
 
     match init_rx.recv() {
-        Ok(Ok((device_name, sample_rate, channels, bit_depth))) => Ok((
+        Ok(Ok((device_name, sample_rate, channels, bit_depth, buffer_ms))) => Ok((
             WasapiExclusiveHandle {
                 stop_flag,
                 worker: Some(worker),
@@ -97,6 +101,7 @@ pub fn open_exclusive_stream(
             sample_rate,
             channels,
             bit_depth,
+            buffer_ms,
         )),
         Ok(Err(boxed)) => {
             let _ = worker.join();
@@ -134,6 +139,7 @@ fn run_exclusive_thread(
     preferred_device: Option<String>,
     target_sample_rate: u32,
     target_channels: u16,
+    buffer_profile: BufferProfile,
     mut pcm_rx: Consumer<f32>,
     mut boundary_rx: Consumer<TrackBoundary>,
     mut tap_tx: Producer<f32>,
@@ -220,10 +226,20 @@ fn run_exclusive_thread(
         let (def_period, min_period) = audio_client
             .get_device_period()
             .map_err(|e| AudioError::Device(e.to_string()))?;
-        let period_hns = if def_period > 0 {
-            def_period
-        } else {
-            min_period.max(100_000)
+        let period_hns = match buffer_profile {
+            BufferProfile::LowLatency => min_period.max(30_000),
+            BufferProfile::Balanced => {
+                if def_period > 0 {
+                    def_period
+                } else {
+                    min_period.max(100_000)
+                }
+            }
+            BufferProfile::HighStability => {
+                let target =
+                    buffer_profile.exclusive_period_target_ms().unwrap_or(40) as i64 * 10_000;
+                target.max(def_period).max(min_period)
+            }
         };
 
         let mode = StreamMode::EventsExclusive { period_hns };
@@ -265,13 +281,16 @@ fn run_exclusive_thread(
             .get_buffer_size()
             .map_err(|e| AudioError::Device(e.to_string()))?;
 
-        audio_client
-            .start_stream()
-            .map_err(|e| AudioError::Device(e.to_string()))?;
-
         let out_sr = wave_fmt.get_samplespersec();
         let out_ch = wave_fmt.get_nchannels();
         let block_align = wave_fmt.get_blockalign() as usize;
+
+        let silence = vec![0_u8; buffer_frames as usize * block_align.max(1)];
+        let _ = render_client.write_to_device(&silence, None);
+
+        audio_client
+            .start_stream()
+            .map_err(|e| AudioError::Device(e.to_string()))?;
 
         Ok((
             audio_client,
@@ -306,9 +325,11 @@ fn run_exclusive_thread(
         }
     };
 
-    let _ = init_tx.send(Ok((device_name, out_sr, out_ch, bit_depth)));
+    let buffer_ms = (buffer_frames as f32 * 1_000.0) / out_sr.max(1) as f32;
+    let _ = init_tx.send(Ok((device_name, out_sr, out_ch, bit_depth, buffer_ms)));
 
     let mut ramp = VolumeRamp::new(telemetry.volume(), out_sr);
+    let mut dither = TpdfDitherer::default();
     let mut pending_boundary: Option<TrackBoundary> = None;
     let mut consumed_stream_frames: u64 = 0;
     let mut byte_buf = vec![0_u8; buffer_frames * block_align.max(1)];
@@ -361,6 +382,7 @@ fn run_exclusive_thread(
                     &mut consumed_stream_frames,
                     &telemetry,
                     &mut ramp,
+                    &mut dither,
                     ring_capacity_samples,
                 );
             }
@@ -375,6 +397,7 @@ fn run_exclusive_thread(
                     &mut consumed_stream_frames,
                     &telemetry,
                     &mut ramp,
+                    &mut dither,
                     ring_capacity_samples,
                 );
             }
@@ -392,6 +415,7 @@ fn run_exclusive_thread(
                     &mut consumed_stream_frames,
                     &telemetry,
                     &mut ramp,
+                    &mut dither,
                     ring_capacity_samples,
                 );
             }

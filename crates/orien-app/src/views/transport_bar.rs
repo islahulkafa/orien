@@ -1,4 +1,4 @@
-use crate::state::{AppState, Route};
+use crate::state::AppState;
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder, px,
@@ -48,7 +48,6 @@ pub fn render_transport_bar(
     let elapsed_str: SharedString = format_duration_ms(state.position_ms).into();
     let total_str: SharedString = format_duration_ms(duration_ms).into();
 
-    let e_np = entity.clone();
     let e_shuffle = entity.clone();
     let e_prev = entity.clone();
     let e_play = entity.clone();
@@ -81,29 +80,15 @@ pub fn render_transport_bar(
         .items_center()
         .justify_between()
         .gap(px(16.0))
-        // Left: Now Playing Info (clickable to open Now Playing view)
+        // Left: Now Playing Info
         .child(
             div()
-                .id("transport-now-playing-trigger")
                 .w(px(260.0))
                 .p(px(4.0))
-                .rounded(px(6.0))
                 .flex()
                 .items_center()
                 .gap(px(12.0))
                 .overflow_hidden()
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.surface_hover))
-                .on_click(move |_, _, cx| {
-                    e_np.update(cx, |s, cx| {
-                        let next = if s.route == Route::NowPlaying {
-                            Route::Tracks
-                        } else {
-                            Route::NowPlaying
-                        };
-                        s.set_route(next, cx);
-                    });
-                })
                 .child(
                     div()
                         .w(px(48.0))
@@ -356,7 +341,12 @@ pub fn render_transport_bar(
                     IconButton::new("btn-eq-toggle", Icon::Equalizer)
                         .size(26.0)
                         .icon_size(14.0)
-                        .active(state.show_eq_popover || state.config.eq.enabled)
+                        .active(
+                            state.show_eq_popover
+                                || (!state.config.dsp.bypass_all
+                                    && (state.config.eq.enabled
+                                        || state.config.dsp.has_spatial_or_stereo_active())),
+                        )
                         .on_click(move |_, _, cx| {
                             e_eq.update(cx, |s, cx| s.toggle_eq_popover(cx));
                         }),

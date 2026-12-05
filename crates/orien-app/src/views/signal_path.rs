@@ -3,7 +3,7 @@ use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
-use orien_core::{OutputMode, ReplayGainMode};
+use orien_core::{DitherMode, EqMode, OutputMode, ReplayGainMode};
 use orien_ui::{Button, Icon, Theme};
 
 pub fn render_signal_path_popover(
@@ -54,11 +54,37 @@ pub fn render_signal_path_popover(
         format!("{rg_label} ({:+.2} dB)", sp.replay_gain_applied_db).into()
     };
 
-    let buffer_desc: SharedString = format!(
-        "{:.0}% filled / {} underruns",
-        sp.buffer_fill_pct, sp.underrun_count
-    )
-    .into();
+    let buffer_desc: SharedString = if let Some(ms) = sp.output_buffer_ms {
+        format!(
+            "{} ({ms:.1} ms) / {:.0}% / {} underruns",
+            sp.buffer_profile.label(),
+            sp.buffer_fill_pct,
+            sp.underrun_count
+        )
+        .into()
+    } else {
+        format!(
+            "{} / {:.0}% / {} underruns",
+            sp.buffer_profile.label(),
+            sp.buffer_fill_pct,
+            sp.underrun_count
+        )
+        .into()
+    };
+
+    let dither_desc: SharedString = if sp.exclusive_active && sp.device_bit_depth == Some(32) {
+        "N/A (32-bit Float)".into()
+    } else if sp.dither_mode == DitherMode::Auto {
+        if sp.dither_active {
+            "Auto (TPDF Active)".into()
+        } else {
+            "Auto (Bit-Exact)".into()
+        }
+    } else if sp.dither_active {
+        format!("{} (Active)", sp.dither_mode.label()).into()
+    } else {
+        sp.dither_mode.label().into()
+    };
 
     let rg_entity = entity.clone();
     let excl_entity = entity.clone();
@@ -75,14 +101,47 @@ pub fn render_signal_path_popover(
         "Shared Mixer".into()
     };
 
-    let eq_desc: SharedString = if sp.eq_active {
+    let eq_desc: SharedString = if sp.dsp_bypass_all {
+        "Bypassed (Direct)".into()
+    } else if sp.eq_active {
+        let mode_lbl = match sp.eq_mode {
+            EqMode::Graphic => "Graphic",
+            EqMode::Parametric => "Parametric",
+        };
         let label = sp.eq_preset_name.as_deref().unwrap_or("Custom");
-        format!("Active ({label})").into()
+        format!("{mode_lbl} ({label})").into()
     } else {
         "Bypassed".into()
     };
 
-    let limiter_desc: SharedString = if !sp.eq_active {
+    let bs2b_desc: SharedString = if sp.dsp_bypass_all {
+        "Bypassed (Direct)".into()
+    } else if sp.bs2b_active {
+        sp.bs2b_label
+            .clone()
+            .unwrap_or_else(|| "Active".to_string())
+            .into()
+    } else {
+        "Bypassed".into()
+    };
+
+    let stereo_desc: SharedString = if sp.dsp_bypass_all {
+        "Bypassed (Direct)".into()
+    } else {
+        let bal_pct = (sp.stereo_balance * 100.0).round() as i32;
+        match (sp.mono_downmix, bal_pct) {
+            (true, 0) => "Mono Downmix".into(),
+            (true, p) if p < 0 => format!("Mono / L {}%", p.abs()).into(),
+            (true, p) => format!("Mono / R {p}%").into(),
+            (false, 0) => "Stereo (Unity)".into(),
+            (false, p) if p < 0 => format!("Balance L {}%", p.abs()).into(),
+            (false, p) => format!("Balance R {p}%").into(),
+        }
+    };
+
+    let limiter_desc: SharedString = if sp.dsp_bypass_all
+        || (!sp.eq_active && !sp.bs2b_active && !sp.mono_downmix && sp.stereo_balance.abs() < 1e-3)
+    {
         "Standby".into()
     } else if sp.limiter_engaged {
         format!("Active (-{:.1} dB)", sp.limiter_reduction_db).into()
@@ -237,7 +296,14 @@ pub fn render_signal_path_popover(
         .child(kv_row("Output Mode", output_mode_desc, sp.exclusive_active))
         .child(kv_row("ReplayGain", rg_desc, false))
         .child(kv_row("Equalizer", eq_desc, sp.eq_active))
+        .child(kv_row("Crossfeed", bs2b_desc, sp.bs2b_active))
+        .child(kv_row(
+            "Stereo",
+            stereo_desc,
+            !sp.dsp_bypass_all && (sp.mono_downmix || sp.stereo_balance.abs() >= 1e-3),
+        ))
         .child(kv_row("Limiter", limiter_desc, false))
+        .child(kv_row("Dithering", dither_desc, sp.dither_active))
         .child(kv_row("Crossfade", xfade_desc, false))
         .child(kv_row(
             "Resampler",

@@ -129,7 +129,7 @@ impl RenderOnce for Titlebar {
                     .gap(px(8.0))
                     .when(is_mac, |el| el.pl(px(64.0)))
                     .window_control_area(WindowControlArea::Drag)
-                    .child(Icon::OrienMark.svg(16.0, text_primary))
+                    .child(Icon::OrienMark.svg(20.0, text_primary))
                     .child(
                         div()
                             .text_sm()

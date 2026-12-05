@@ -2,6 +2,15 @@
 /// and warm-amber top-right shifted arc with uniform parallel gaps) as top-down RGBA8 bytes
 /// (`size * size * 4`) using 4x supersampled anti-aliasing.
 pub fn render_orien_icon_rgba(size: u32) -> Vec<u8> {
+    render_icon_rgba(size, true)
+}
+
+/// Renders Orien's tray emblem without a background tile and scaled up to fill the tray slot.
+pub fn render_orien_tray_icon_rgba(size: u32) -> Vec<u8> {
+    render_icon_rgba(size, false)
+}
+
+fn render_icon_rgba(size: u32, with_tile: bool) -> Vec<u8> {
     let s = size.max(1) as usize;
     let mut out = vec![0_u8; s * s * 4];
     let sub = 4_usize;
@@ -11,14 +20,15 @@ pub fn render_orien_icon_rgba(size: u32) -> Vec<u8> {
     let ring_col = (236.0_f32, 238.0_f32, 241.0_f32); // #ECEEF1
     let accent_col = (217.0_f32, 119.0_f32, 54.0_f32); // #D97736
 
-    // Optical center shifted slightly down-left so the protruding top-right arc balances visually.
-    let cx = -0.045_f32;
-    let cy = 0.045_f32;
-
-    let r_in = 0.34_f32;
-    let r_out = 0.55_f32;
-    let r_bridge = 0.408_f32;
-    let gap = 0.062_f32;
+    let (cx, cy, r_in, r_out, r_bridge, gap) = if with_tile {
+        (
+            -0.055_f32, 0.055_f32, 0.41_f32, 0.67_f32, 0.495_f32, 0.072_f32,
+        )
+    } else {
+        (
+            -0.07_f32, 0.07_f32, 0.46_f32, 0.75_f32, 0.555_f32, 0.085_f32,
+        )
+    };
     let r_arc_in = r_bridge + gap;
     let r_arc_out = r_arc_in + (r_out - r_in);
 
@@ -39,30 +49,36 @@ pub fn render_orien_icon_rgba(size: u32) -> Vec<u8> {
                     let fx = ((x as f32 + (sx as f32 + 0.5) / sub as f32) / s as f32) * 2.0 - 1.0;
                     let fy = ((y as f32 + (sy as f32 + 0.5) / sub as f32) / s as f32) * 2.0 - 1.0;
 
-                    if rounded_rect_sdf(fx, fy, 0.92, 0.92, 0.24) <= 0.0 {
+                    let px = fx - cx;
+                    let py = fy - cy;
+                    let r = (px * px + py * py).sqrt();
+
+                    // Rotate by +45 deg so (-45 deg) bisector maps to +u.
+                    let u = (px - py) * inv_sqrt2;
+                    let v = (px + py) * inv_sqrt2;
+                    let d_edge = -sin_30 * u + cos_30 * v.abs();
+
+                    let in_arc = u > 0.0 && d_edge <= 0.0 && (r_arc_in..=r_arc_out).contains(&r);
+                    let in_cutout = u > 0.0 && d_edge < gap && r > r_bridge;
+                    let in_ring = (r_in..=r_out).contains(&r) && !in_cutout;
+
+                    if with_tile {
+                        if rounded_rect_sdf(fx, fy, 0.97, 0.97, 0.22) <= 0.0 {
+                            a_acc += 1.0;
+                            let (r_c, g_c, b_c) = if in_arc {
+                                accent_col
+                            } else if in_ring {
+                                ring_col
+                            } else {
+                                bg
+                            };
+                            r_acc += r_c;
+                            g_acc += g_c;
+                            b_acc += b_c;
+                        }
+                    } else if in_arc || in_ring {
                         a_acc += 1.0;
-
-                        let px = fx - cx;
-                        let py = fy - cy;
-                        let r = (px * px + py * py).sqrt();
-
-                        // Rotate by +45 deg so (-45 deg) bisector maps to +u.
-                        let u = (px - py) * inv_sqrt2;
-                        let v = (px + py) * inv_sqrt2;
-                        let d_edge = -sin_30 * u + cos_30 * v.abs();
-
-                        let in_arc =
-                            u > 0.0 && d_edge <= 0.0 && (r_arc_in..=r_arc_out).contains(&r);
-                        let in_cutout = u > 0.0 && d_edge < gap && r > r_bridge;
-                        let in_ring = (r_in..=r_out).contains(&r) && !in_cutout;
-
-                        let (r_c, g_c, b_c) = if in_arc {
-                            accent_col
-                        } else if in_ring {
-                            ring_col
-                        } else {
-                            bg
-                        };
+                        let (r_c, g_c, b_c) = if in_arc { accent_col } else { ring_col };
                         r_acc += r_c;
                         g_acc += g_c;
                         b_acc += b_c;

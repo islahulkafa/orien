@@ -2,6 +2,28 @@
 
 All notable changes to Orien are documented in this file.
 
+## [Unreleased]
+
+### Added
+- Windows taskbar integration (`ITaskbarList3`) with hover thumbnail transport buttons (`Previous`, `Play / Pause`, `Next`), live taskbar progress bar, Explorer restart recovery, and a toggle in **Settings -> Desktop**.
+- Per-view Quick Filter bar in `Tracks`, `Albums`, `Artists`, `Favorites`, and `Recently Played` headers (`Ctrl+F` to focus, `Escape` to clear, `Ctrl+K` for global Command Palette).
+- Persistent Album sorting (`Title`, `Artist`, `Year`, `Added`, `Tracks`) and Artist sorting (`Name`, `Albums`, `Tracks`) with ascending/descending direction toggle.
+- Live analytical EQ frequency-response curve (`20 Hz`–`20 kHz` log scale, `±15 dB`) in the Audio DSP popover for both `10-Band Graphic` and `Parametric / AutoEQ` modes.
+- Zero-allocation TPDF and High-Pass TPDF output dithering (`Off`, `Auto`, `TPDF`, `HP-TPDF`) for `16-bit` and `24-bit` integer output with automatic bit-exact bypass when untouched.
+- Configurable Output Buffer Latency profiles (`Low Latency`, `Balanced`, `High Stability`) scaling both `rtrb` ring capacity (`150 / 350 / 700 ms`) and WASAPI Exclusive hardware period with live latency telemetry in Signal Path.
+- Dual-mode Equalizer (`10-Band Graphic` | `Parametric / AutoEQ`) with EqualizerAPO `.txt` import & export, saved named parametric headphone profiles, and per-band filter/frequency/gain/Q editing (`PK`, `LSC`, `HSC`, `LP`, `HP`).
+- Bauer BS2B headphone crossfeed (`Default`, `C. Moy`, `J. Meier`, and `Custom` cutoff/feed controls), attenuative Stereo L/R Balance, Mono Downmix, and a master **Direct / Bypass All DSP** switch with Signal Path telemetry.
+- ListenBrainz and Last.fm scrobbling with Playing Now updates, 50% / 4-minute actual-listen tracking, browser auth flow with pure-Rust MD5 signing, custom server URL support, and a persistent SQLite offline retry queue.
+- Native Windows Discord Rich Presence (`\\.\pipe\discord-ipc`) with built-in default Client ID, live progress timestamps, clear-on-pause behavior, and SQLite-cached online album artwork lookup.
+- Tabbed Settings navigation (`Audio`, `Library`, `Desktop`, `Hotkeys`, `Integrations`) and masked secret text inputs.
+
+### Fixed & Improved
+- Fixed Windows SMTC metadata and cover thumbnail updates by initializing COM (`COINIT_MULTITHREADED`) on the media thread, correcting `file://` path formatting for WinRT, and retrying without cover on thumbnail errors.
+- Scaled up Orien's app icon across the titlebar, taskbar, `.ico`, and a dedicated transparent-background system tray icon.
+- Eliminated track-start ring underruns and `flush_ring` timeout races by priming the ring buffer before playback, extending `wait_for_ring_flush`, and pre-filling the initial WASAPI Exclusive buffer with silence.
+- Fixed audio/metadata desync on track transitions by emitting `TrackBoundary` at crossfade completion, clearing the active stream on decode errors, and ignoring stale `TrackStarted` events.
+- Smoothed crossfade transitions with S-curve equal-power easing, soft-limiter protection during overlap, and graceful completion when the outgoing track hits EOF early.
+
 ## [0.0.1-beta] - 2026-12-05
 
 Initial public beta release for Windows 10/11 (`x86_64`).

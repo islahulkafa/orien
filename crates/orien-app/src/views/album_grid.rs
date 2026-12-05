@@ -1,9 +1,10 @@
 use crate::state::{AppState, Route};
+use crate::views::track_table::render_quick_filter_bar;
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, uniform_list,
 };
-use orien_core::AlbumId;
+use orien_core::{AlbumId, AlbumSort};
 use orien_library::ArtSize;
 use orien_ui::{Button, Icon, IconButton, Theme};
 
@@ -27,11 +28,36 @@ pub fn render_album_grid(
     let queue_w = if state.show_queue { 300.0 } else { 0.0 };
     let avail_w = (viewport_w - sidebar_w - queue_w - 40.0).max(220.0);
     let cols = ((avail_w / 210.0).floor() as usize).clamp(2, 8);
-    let total_albums = state.albums.len();
+    let total_unfiltered = state.albums.len();
+    let albums = state.filtered_albums();
+    let total_albums = albums.len();
     let row_count = total_albums.div_ceil(cols);
-    let albums = state.albums.clone();
     let artwork = state.artwork.clone();
     let entity_clone = entity.clone();
+    let cur_sort = state.config.album_sort;
+
+    let sort_pill = |id: &'static str,
+                     label: &'static str,
+                     asc: AlbumSort,
+                     desc: AlbumSort,
+                     next: AlbumSort| {
+        let is_asc = cur_sort == asc;
+        let is_desc = cur_sort == desc;
+        let active = is_asc || is_desc;
+        let e = entity.clone();
+        let pill_label: SharedString = if is_asc {
+            format!("{label} ↑").into()
+        } else if is_desc {
+            format!("{label} ↓").into()
+        } else {
+            label.into()
+        };
+        Button::new(id, pill_label)
+            .primary(active)
+            .on_click(move |_, _, cx| {
+                e.update(cx, |s, cx| s.set_album_sort(next, cx));
+            })
+    };
 
     div()
         .flex_1()
@@ -51,17 +77,66 @@ pub fn render_album_grid(
                 .justify_between()
                 .child(
                     div()
-                        .text_lg()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(text_primary)
-                        .child("Albums"),
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(text_primary)
+                                .child("Albums"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(sort_pill(
+                                    "alb-sort-title",
+                                    "Title",
+                                    AlbumSort::TitleAsc,
+                                    AlbumSort::TitleDesc,
+                                    cur_sort.toggle_title(),
+                                ))
+                                .child(sort_pill(
+                                    "alb-sort-artist",
+                                    "Artist",
+                                    AlbumSort::ArtistAsc,
+                                    AlbumSort::ArtistDesc,
+                                    cur_sort.toggle_artist(),
+                                ))
+                                .child(sort_pill(
+                                    "alb-sort-year",
+                                    "Year",
+                                    AlbumSort::YearAsc,
+                                    AlbumSort::YearDesc,
+                                    cur_sort.toggle_year(),
+                                ))
+                                .child(sort_pill(
+                                    "alb-sort-added",
+                                    "Added",
+                                    AlbumSort::RecentlyAddedAsc,
+                                    AlbumSort::RecentlyAddedDesc,
+                                    cur_sort.toggle_added(),
+                                ))
+                                .child(sort_pill(
+                                    "alb-sort-tracks",
+                                    "Tracks",
+                                    AlbumSort::TracksAsc,
+                                    AlbumSort::TracksDesc,
+                                    cur_sort.toggle_tracks(),
+                                )),
+                        ),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(text_muted)
-                        .child(format!("{total_albums} albums")),
-                ),
+                .child(render_quick_filter_bar(
+                    state,
+                    entity,
+                    total_albums,
+                    total_unfiltered,
+                    "albums",
+                    cx,
+                )),
         )
         .child(if albums.is_empty() {
             div()

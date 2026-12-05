@@ -1,7 +1,8 @@
 use crate::LibraryError;
 use orien_core::{
-    Album, AlbumId, ArtHash, Artist, ArtistId, FolderEntry, Lyrics, Playlist, PlaylistId,
-    SessionState, Track, TrackId, WaveformPeaks,
+    Album, AlbumId, AlbumSort, ArtHash, Artist, ArtistId, ArtistSort, FolderEntry, Lyrics,
+    PendingScrobble, Playlist, PlaylistId, ScrobbleProvider, SessionState, Track, TrackId,
+    WaveformPeaks,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap};
@@ -384,18 +385,44 @@ impl LibraryDb {
     }
 
     pub fn query_albums(&self, search_query: Option<&str>) -> Result<Vec<Album>, LibraryError> {
-        let mut stmt = self.conn.prepare(
+        self.query_albums_sorted(AlbumSort::default(), search_query)
+    }
+
+    pub fn query_albums_sorted(
+        &self,
+        sort: AlbumSort,
+        search_query: Option<&str>,
+    ) -> Result<Vec<Album>, LibraryError> {
+        let order_clause = match sort {
+            AlbumSort::TitleAsc => "album COLLATE NOCASE ASC, album_artist COLLATE NOCASE ASC",
+            AlbumSort::TitleDesc => "album COLLATE NOCASE DESC, album_artist COLLATE NOCASE ASC",
+            AlbumSort::ArtistAsc => {
+                "album_artist COLLATE NOCASE ASC, COALESCE(MAX(year), 0) ASC, album COLLATE NOCASE ASC"
+            }
+            AlbumSort::ArtistDesc => "album_artist COLLATE NOCASE DESC, album COLLATE NOCASE ASC",
+            AlbumSort::YearDesc => "COALESCE(MAX(year), 0) DESC, album COLLATE NOCASE ASC",
+            AlbumSort::YearAsc => {
+                "CASE WHEN MAX(year) IS NULL THEN 1 ELSE 0 END ASC, COALESCE(MAX(year), 0) ASC, album COLLATE NOCASE ASC"
+            }
+            AlbumSort::RecentlyAddedDesc => "MAX(date_added) DESC, album COLLATE NOCASE ASC",
+            AlbumSort::RecentlyAddedAsc => "MAX(date_added) ASC, album COLLATE NOCASE ASC",
+            AlbumSort::TracksDesc => "COUNT(*) DESC, album COLLATE NOCASE ASC",
+            AlbumSort::TracksAsc => "COUNT(*) ASC, album COLLATE NOCASE ASC",
+        };
+        let sql = format!(
             "SELECT album_artist || '::' || album AS id,
                     album,
                     album_artist,
                     MAX(year),
                     COUNT(*),
                     COALESCE(SUM(duration_ms), 0),
-                    MAX(art_hash)
+                    MAX(art_hash),
+                    COALESCE(MAX(date_added), 0)
              FROM tracks
              GROUP BY album_artist, album
-             ORDER BY album COLLATE NOCASE ASC",
-        )?;
+             ORDER BY {order_clause}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], |row| {
             let art: Option<String> = row.get(6)?;
             Ok(Album {
@@ -406,6 +433,7 @@ impl LibraryDb {
                 track_count: row.get::<_, u32>(4)?,
                 total_duration_ms: row.get::<_, i64>(5)? as u64,
                 art_hash: art.map(ArtHash),
+                date_added: row.get::<_, i64>(7)?,
             })
         })?;
         let needle = search_query
@@ -446,7 +474,19 @@ impl LibraryDb {
     }
 
     pub fn query_artists(&self) -> Result<Vec<Artist>, LibraryError> {
-        let mut stmt = self.conn.prepare(
+        self.query_artists_sorted(ArtistSort::default())
+    }
+
+    pub fn query_artists_sorted(&self, sort: ArtistSort) -> Result<Vec<Artist>, LibraryError> {
+        let order_clause = match sort {
+            ArtistSort::NameAsc => "album_artist COLLATE NOCASE ASC",
+            ArtistSort::NameDesc => "album_artist COLLATE NOCASE DESC",
+            ArtistSort::AlbumsDesc => "COUNT(DISTINCT album) DESC, album_artist COLLATE NOCASE ASC",
+            ArtistSort::AlbumsAsc => "COUNT(DISTINCT album) ASC, album_artist COLLATE NOCASE ASC",
+            ArtistSort::TracksDesc => "COUNT(*) DESC, album_artist COLLATE NOCASE ASC",
+            ArtistSort::TracksAsc => "COUNT(*) ASC, album_artist COLLATE NOCASE ASC",
+        };
+        let sql = format!(
             "SELECT album_artist,
                     COUNT(DISTINCT album),
                     COUNT(*),
@@ -454,8 +494,9 @@ impl LibraryDb {
                     MAX(art_hash)
              FROM tracks
              GROUP BY album_artist
-             ORDER BY album_artist COLLATE NOCASE ASC",
-        )?;
+             ORDER BY {order_clause}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], |row| {
             let name: String = row.get(0)?;
             let art: Option<String> = row.get(4)?;
@@ -483,7 +524,8 @@ impl LibraryDb {
                     MAX(year),
                     COUNT(*),
                     COALESCE(SUM(duration_ms), 0),
-                    MAX(art_hash)
+                    MAX(art_hash),
+                    COALESCE(MAX(date_added), 0)
              FROM tracks
              WHERE album_artist = ?1
              GROUP BY album_artist, album
@@ -499,6 +541,7 @@ impl LibraryDb {
                 track_count: row.get::<_, u32>(4)?,
                 total_duration_ms: row.get::<_, i64>(5)? as u64,
                 art_hash: art.map(ArtHash),
+                date_added: row.get::<_, i64>(7)?,
             })
         })?;
         let mut out = Vec::new();
@@ -981,6 +1024,115 @@ impl LibraryDb {
             .optional()
             .map_err(LibraryError::from)
     }
+
+    pub fn enqueue_scrobble(
+        &self,
+        provider: ScrobbleProvider,
+        artist: &str,
+        title: &str,
+        album: &str,
+        duration_secs: u64,
+        listened_at: i64,
+    ) -> Result<i64, LibraryError> {
+        self.conn.execute(
+            "INSERT INTO scrobble_queue (provider, artist, title, album, duration_secs, listened_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                provider.as_str(),
+                artist,
+                title,
+                album,
+                duration_secs as i64,
+                listened_at,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn list_pending_scrobbles(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<PendingScrobble>, LibraryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, provider, artist, title, album, duration_secs, listened_at, attempts, last_error
+             FROM scrobble_queue
+             ORDER BY listened_at ASC, id ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            let prov_raw: String = row.get(1)?;
+            let provider =
+                ScrobbleProvider::parse(&prov_raw).unwrap_or(ScrobbleProvider::ListenBrainz);
+            Ok(PendingScrobble {
+                id: row.get(0)?,
+                provider,
+                artist: row.get(2)?,
+                title: row.get(3)?,
+                album: row.get(4)?,
+                duration_secs: row.get::<_, i64>(5)?.max(0) as u64,
+                listened_at: row.get(6)?,
+                attempts: row.get::<_, i64>(7)?.max(0) as u32,
+                last_error: row.get(8)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_scrobble(&self, id: i64) -> Result<(), LibraryError> {
+        self.conn
+            .execute("DELETE FROM scrobble_queue WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn record_scrobble_failure(&self, id: i64, error: &str) -> Result<(), LibraryError> {
+        self.conn.execute(
+            "UPDATE scrobble_queue SET attempts = attempts + 1, last_error = ?2 WHERE id = ?1",
+            params![id, error],
+        )?;
+        Ok(())
+    }
+
+    pub fn pending_scrobble_count(&self) -> Result<usize, LibraryError> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM scrobble_queue", [], |r| r.get(0))?;
+        Ok(count.max(0) as usize)
+    }
+
+    pub fn get_remote_art_url(
+        &self,
+        cache_key: &str,
+    ) -> Result<Option<Option<String>>, LibraryError> {
+        self.conn
+            .query_row(
+                "SELECT image_url FROM remote_art_cache WHERE cache_key = ?1",
+                params![cache_key],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(LibraryError::from)
+    }
+
+    pub fn set_remote_art_url(
+        &self,
+        cache_key: &str,
+        image_url: Option<&str>,
+    ) -> Result<(), LibraryError> {
+        let now = unix_now();
+        self.conn.execute(
+            "INSERT INTO remote_art_cache (cache_key, image_url, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(cache_key) DO UPDATE SET
+               image_url = excluded.image_url,
+               updated_at = excluded.updated_at",
+            params![cache_key, image_url, now],
+        )?;
+        Ok(())
+    }
 }
 
 fn map_track_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
@@ -1071,7 +1223,23 @@ fn migrate_schema(conn: &Connection) -> Result<(), LibraryError> {
              added_at INTEGER NOT NULL
          );
          CREATE INDEX IF NOT EXISTS idx_playlist_items_order
-             ON playlist_items (playlist_id, position, id);",
+             ON playlist_items (playlist_id, position, id);
+         CREATE TABLE IF NOT EXISTS scrobble_queue (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             provider TEXT NOT NULL,
+             artist TEXT NOT NULL,
+             title TEXT NOT NULL,
+             album TEXT NOT NULL,
+             duration_secs INTEGER NOT NULL,
+             listened_at INTEGER NOT NULL,
+             attempts INTEGER NOT NULL DEFAULT 0,
+             last_error TEXT
+         );
+         CREATE TABLE IF NOT EXISTS remote_art_cache (
+             cache_key TEXT PRIMARY KEY NOT NULL,
+             image_url TEXT,
+             updated_at INTEGER NOT NULL
+         );",
     )?;
     Ok(())
 }
@@ -1311,5 +1479,89 @@ mod tests {
             1
         );
         assert_eq!(db.get_playlist_tracks(pls[0].id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn scrobble_queue_and_remote_art_cache_work() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        assert_eq!(db.pending_scrobble_count().unwrap(), 0);
+
+        let id1 = db
+            .enqueue_scrobble(
+                ScrobbleProvider::ListenBrainz,
+                "Daft Punk",
+                "One More Time",
+                "Discovery",
+                320,
+                1_700_000_000,
+            )
+            .unwrap();
+        let id2 = db
+            .enqueue_scrobble(
+                ScrobbleProvider::LastFm,
+                "Nirvana",
+                "In Bloom",
+                "Nevermind",
+                254,
+                1_700_000_400,
+            )
+            .unwrap();
+        assert_eq!(db.pending_scrobble_count().unwrap(), 2);
+
+        db.record_scrobble_failure(id1, "timeout").unwrap();
+        let pending = db.list_pending_scrobbles(10).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].id, id1);
+        assert_eq!(pending[0].attempts, 1);
+        assert_eq!(pending[0].last_error.as_deref(), Some("timeout"));
+
+        db.delete_scrobble(id1).unwrap();
+        db.delete_scrobble(id2).unwrap();
+        assert_eq!(db.pending_scrobble_count().unwrap(), 0);
+
+        assert!(
+            db.get_remote_art_url("daft punk||discovery")
+                .unwrap()
+                .is_none()
+        );
+        db.set_remote_art_url(
+            "daft punk||discovery",
+            Some("https://example.com/cover.jpg"),
+        )
+        .unwrap();
+        assert_eq!(
+            db.get_remote_art_url("daft punk||discovery").unwrap(),
+            Some(Some("https://example.com/cover.jpg".to_string()))
+        );
+        db.set_remote_art_url("unknown||missing", None).unwrap();
+        assert_eq!(
+            db.get_remote_art_url("unknown||missing").unwrap(),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn album_and_artist_sorting_work() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        let mut t1 = sample_track("C:/a1.flac", "A1", "Zed", "Beta", 1);
+        t1.year = Some(2005);
+        let mut t2 = sample_track("C:/b1.flac", "B1", "Alpha", "Alpha", 1);
+        t2.year = Some(2020);
+        let mut t3 = sample_track("C:/b2.flac", "B2", "Alpha", "Alpha", 2);
+        t3.year = Some(2020);
+
+        db.upsert_tracks_batch(&[t1, t2, t3]).unwrap();
+
+        let by_year = db.query_albums_sorted(AlbumSort::YearDesc, None).unwrap();
+        assert_eq!(by_year[0].title, "Alpha");
+        assert_eq!(by_year[1].title, "Beta");
+
+        let by_tracks = db.query_albums_sorted(AlbumSort::TracksDesc, None).unwrap();
+        assert_eq!(by_tracks[0].title, "Alpha");
+        assert_eq!(by_tracks[0].track_count, 2);
+
+        let artists_by_tracks = db.query_artists_sorted(ArtistSort::TracksDesc).unwrap();
+        assert_eq!(artists_by_tracks[0].name, "Alpha");
+        assert_eq!(artists_by_tracks[1].name, "Zed");
     }
 }

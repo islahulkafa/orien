@@ -1,3 +1,4 @@
+use crate::parametric_eq::{EqMode, ParametricBand, ParametricProfile};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
@@ -94,6 +95,96 @@ pub struct Album {
     pub track_count: u32,
     pub total_duration_ms: u64,
     pub art_hash: Option<ArtHash>,
+    #[serde(default)]
+    pub date_added: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumSort {
+    #[default]
+    TitleAsc,
+    TitleDesc,
+    ArtistAsc,
+    ArtistDesc,
+    YearDesc,
+    YearAsc,
+    RecentlyAddedDesc,
+    RecentlyAddedAsc,
+    TracksDesc,
+    TracksAsc,
+}
+
+impl AlbumSort {
+    pub const fn toggle_title(self) -> Self {
+        match self {
+            Self::TitleAsc => Self::TitleDesc,
+            _ => Self::TitleAsc,
+        }
+    }
+
+    pub const fn toggle_artist(self) -> Self {
+        match self {
+            Self::ArtistAsc => Self::ArtistDesc,
+            _ => Self::ArtistAsc,
+        }
+    }
+
+    pub const fn toggle_year(self) -> Self {
+        match self {
+            Self::YearDesc => Self::YearAsc,
+            _ => Self::YearDesc,
+        }
+    }
+
+    pub const fn toggle_added(self) -> Self {
+        match self {
+            Self::RecentlyAddedDesc => Self::RecentlyAddedAsc,
+            _ => Self::RecentlyAddedDesc,
+        }
+    }
+
+    pub const fn toggle_tracks(self) -> Self {
+        match self {
+            Self::TracksDesc => Self::TracksAsc,
+            _ => Self::TracksDesc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtistSort {
+    #[default]
+    NameAsc,
+    NameDesc,
+    AlbumsDesc,
+    AlbumsAsc,
+    TracksDesc,
+    TracksAsc,
+}
+
+impl ArtistSort {
+    pub const fn toggle_name(self) -> Self {
+        match self {
+            Self::NameAsc => Self::NameDesc,
+            _ => Self::NameAsc,
+        }
+    }
+
+    pub const fn toggle_albums(self) -> Self {
+        match self {
+            Self::AlbumsDesc => Self::AlbumsAsc,
+            _ => Self::AlbumsDesc,
+        }
+    }
+
+    pub const fn toggle_tracks(self) -> Self {
+        match self {
+            Self::TracksDesc => Self::TracksAsc,
+            _ => Self::TracksDesc,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,12 +288,22 @@ pub struct SignalPath {
     pub exclusive_fallback_reason: Option<String>,
     pub device_bit_depth: Option<u16>,
     pub eq_active: bool,
+    pub eq_mode: EqMode,
     pub eq_preset_name: Option<String>,
     pub eq_preamp_db: f32,
     pub limiter_engaged: bool,
     pub limiter_reduction_db: f32,
     pub crossfade_enabled: bool,
     pub crossfade_duration_secs: f32,
+    pub dsp_bypass_all: bool,
+    pub bs2b_active: bool,
+    pub bs2b_label: Option<String>,
+    pub mono_downmix: bool,
+    pub stereo_balance: f32,
+    pub dither_mode: DitherMode,
+    pub dither_active: bool,
+    pub buffer_profile: BufferProfile,
+    pub output_buffer_ms: Option<f32>,
 }
 
 pub const EQ_BAND_COUNT: usize = 10;
@@ -271,21 +372,118 @@ impl EqPreset {
 #[serde(default)]
 pub struct EqConfig {
     pub enabled: bool,
+    pub mode: EqMode,
     pub preamp_db: f32,
     pub bands_db: [f32; EQ_BAND_COUNT],
     pub active_preset: Option<String>,
     pub custom_presets: Vec<EqPreset>,
+    pub parametric_preamp_db: f32,
+    pub parametric_bands: Vec<ParametricBand>,
+    pub active_parametric_profile: Option<String>,
+    pub parametric_profiles: Vec<ParametricProfile>,
 }
 
 impl Default for EqConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            mode: EqMode::Graphic,
             preamp_db: 0.0,
             bands_db: [0.0; EQ_BAND_COUNT],
             active_preset: Some("Flat".to_string()),
             custom_presets: Vec::new(),
+            parametric_preamp_db: 0.0,
+            parametric_bands: Vec::new(),
+            active_parametric_profile: None,
+            parametric_profiles: Vec::new(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bs2bPreset {
+    #[default]
+    Default,
+    CMoy,
+    JMeier,
+    Custom,
+}
+
+impl Bs2bPreset {
+    pub const ALL: [Self; 4] = [Self::Default, Self::CMoy, Self::JMeier, Self::Custom];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::CMoy => "C. Moy",
+            Self::JMeier => "J. Meier",
+            Self::Custom => "Custom",
+        }
+    }
+
+    pub const fn params(self) -> Option<(u32, f32)> {
+        match self {
+            Self::Default => Some((700, 4.5)),
+            Self::CMoy => Some((700, 6.0)),
+            Self::JMeier => Some((650, 9.5)),
+            Self::Custom => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bs2bConfig {
+    pub enabled: bool,
+    pub preset: Bs2bPreset,
+    pub cutoff_hz: u32,
+    pub feed_db: f32,
+}
+
+impl Default for Bs2bConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: Bs2bPreset::Default,
+            cutoff_hz: 700,
+            feed_db: 4.5,
+        }
+    }
+}
+
+impl Bs2bConfig {
+    pub fn effective_params(&self) -> (u32, f32) {
+        self.preset.params().unwrap_or((
+            self.cutoff_hz.clamp(300, 2_000),
+            self.feed_db.clamp(1.0, 15.0),
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DspConfig {
+    pub bypass_all: bool,
+    pub bs2b: Bs2bConfig,
+    pub mono_downmix: bool,
+    pub balance: f32,
+}
+
+impl Default for DspConfig {
+    fn default() -> Self {
+        Self {
+            bypass_all: false,
+            bs2b: Bs2bConfig::default(),
+            mono_downmix: false,
+            balance: 0.0,
+        }
+    }
+}
+
+impl DspConfig {
+    pub fn has_spatial_or_stereo_active(&self) -> bool {
+        !self.bypass_all && (self.bs2b.enabled || self.mono_downmix || self.balance.abs() >= 1e-3)
     }
 }
 
@@ -295,6 +493,84 @@ pub enum OutputMode {
     #[default]
     Shared,
     Exclusive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DitherMode {
+    Off,
+    #[default]
+    Auto,
+    Tpdf,
+    HighPassTpdf,
+}
+
+impl DitherMode {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Auto, Self::Tpdf, Self::HighPassTpdf];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Auto => "Auto",
+            Self::Tpdf => "TPDF",
+            Self::HighPassTpdf => "HP-TPDF",
+        }
+    }
+
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Auto => 1,
+            Self::Tpdf => 2,
+            Self::HighPassTpdf => 3,
+        }
+    }
+
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Off,
+            2 => Self::Tpdf,
+            3 => Self::HighPassTpdf,
+            _ => Self::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BufferProfile {
+    LowLatency,
+    #[default]
+    Balanced,
+    HighStability,
+}
+
+impl BufferProfile {
+    pub const ALL: [Self; 3] = [Self::LowLatency, Self::Balanced, Self::HighStability];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LowLatency => "Low Latency",
+            Self::Balanced => "Balanced",
+            Self::HighStability => "High Stability",
+        }
+    }
+
+    pub const fn ring_duration_ms(self) -> usize {
+        match self {
+            Self::LowLatency => 150,
+            Self::Balanced => 350,
+            Self::HighStability => 700,
+        }
+    }
+
+    pub const fn exclusive_period_target_ms(self) -> Option<u32> {
+        match self {
+            Self::LowLatency => None,
+            Self::Balanced => None,
+            Self::HighStability => Some(40),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -495,4 +771,107 @@ impl GlobalHotkeysConfig {
             HotkeyAction::ToggleMiniPlayer => self.toggle_mini_player = binding,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ListenBrainzConfig {
+    pub enabled: bool,
+    pub api_url: String,
+    pub token: String,
+}
+
+impl Default for ListenBrainzConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            api_url: "https://api.listenbrainz.org".to_string(),
+            token: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LastFmConfig {
+    pub enabled: bool,
+    pub api_key: String,
+    pub api_secret: String,
+    pub session_key: String,
+    pub username: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScrobbleConfig {
+    pub listenbrainz: ListenBrainzConfig,
+    pub lastfm: LastFmConfig,
+}
+
+pub const DEFAULT_DISCORD_CLIENT_ID: &str = "1578795213621563545";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscordRpcConfig {
+    pub enabled: bool,
+    pub client_id: String,
+    pub fetch_online_artwork: bool,
+}
+
+impl Default for DiscordRpcConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            client_id: String::new(),
+            fetch_online_artwork: true,
+        }
+    }
+}
+
+impl DiscordRpcConfig {
+    pub fn effective_client_id(&self) -> &str {
+        let trimmed = self.client_id.trim();
+        if trimmed.is_empty() {
+            DEFAULT_DISCORD_CLIENT_ID
+        } else {
+            trimmed
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrobbleProvider {
+    ListenBrainz,
+    LastFm,
+}
+
+impl ScrobbleProvider {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ListenBrainz => "listenbrainz",
+            Self::LastFm => "lastfm",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "listenbrainz" => Some(Self::ListenBrainz),
+            "lastfm" => Some(Self::LastFm),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingScrobble {
+    pub id: i64,
+    pub provider: ScrobbleProvider,
+    pub artist: String,
+    pub title: String,
+    pub album: String,
+    pub duration_secs: u64,
+    pub listened_at: i64,
+    pub attempts: u32,
+    pub last_error: Option<String>,
 }

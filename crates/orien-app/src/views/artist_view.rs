@@ -1,9 +1,10 @@
 use crate::state::{AppState, Route};
+use crate::views::track_table::render_quick_filter_bar;
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, uniform_list,
 };
-use orien_core::ArtistId;
+use orien_core::{ArtistId, ArtistSort};
 use orien_library::ArtSize;
 use orien_ui::{Button, Icon, IconButton, Theme, format_duration_ms};
 
@@ -29,11 +30,36 @@ pub fn render_artist_grid(
     let avail_w = (viewport_w - sidebar_w - queue_w - 40.0).max(220.0);
     let cols = ((avail_w / 195.0).floor() as usize).clamp(2, 8);
 
-    let artists = state.artists.clone();
+    let total_unfiltered = state.artists.len();
+    let artists = state.filtered_artists();
     let total_artists = artists.len();
     let row_count = total_artists.div_ceil(cols);
     let artwork = state.artwork.clone();
     let entity_clone = entity.clone();
+    let cur_sort = state.config.artist_sort;
+
+    let sort_pill = |id: &'static str,
+                     label: &'static str,
+                     asc: ArtistSort,
+                     desc: ArtistSort,
+                     next: ArtistSort| {
+        let is_asc = cur_sort == asc;
+        let is_desc = cur_sort == desc;
+        let active = is_asc || is_desc;
+        let e = entity.clone();
+        let pill_label: SharedString = if is_asc {
+            format!("{label} ↑").into()
+        } else if is_desc {
+            format!("{label} ↓").into()
+        } else {
+            label.into()
+        };
+        Button::new(id, pill_label)
+            .primary(active)
+            .on_click(move |_, _, cx| {
+                e.update(cx, |s, cx| s.set_artist_sort(next, cx));
+            })
+    };
 
     div()
         .flex_1()
@@ -53,17 +79,52 @@ pub fn render_artist_grid(
                 .justify_between()
                 .child(
                     div()
-                        .text_lg()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(text_primary)
-                        .child("Artists"),
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(text_primary)
+                                .child("Artists"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(sort_pill(
+                                    "art-sort-name",
+                                    "Name",
+                                    ArtistSort::NameAsc,
+                                    ArtistSort::NameDesc,
+                                    cur_sort.toggle_name(),
+                                ))
+                                .child(sort_pill(
+                                    "art-sort-albums",
+                                    "Albums",
+                                    ArtistSort::AlbumsAsc,
+                                    ArtistSort::AlbumsDesc,
+                                    cur_sort.toggle_albums(),
+                                ))
+                                .child(sort_pill(
+                                    "art-sort-tracks",
+                                    "Tracks",
+                                    ArtistSort::TracksAsc,
+                                    ArtistSort::TracksDesc,
+                                    cur_sort.toggle_tracks(),
+                                )),
+                        ),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(text_muted)
-                        .child(format!("{total_artists} artists")),
-                ),
+                .child(render_quick_filter_bar(
+                    state,
+                    entity,
+                    total_artists,
+                    total_unfiltered,
+                    "artists",
+                    cx,
+                )),
         )
         .child(if artists.is_empty() {
             div()

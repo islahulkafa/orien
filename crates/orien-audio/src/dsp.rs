@@ -140,6 +140,85 @@ impl VolumeRamp {
     }
 }
 
+/// Applies optional L+R mono downmix followed by attenuative L/R channel balance.
+#[derive(Debug, Clone)]
+pub struct StereoStage {
+    mono_downmix: bool,
+    balance: f32,
+    left_gain: f32,
+    right_gain: f32,
+    channels: usize,
+}
+
+impl Default for StereoStage {
+    fn default() -> Self {
+        Self {
+            mono_downmix: false,
+            balance: 0.0,
+            left_gain: 1.0,
+            right_gain: 1.0,
+            channels: 2,
+        }
+    }
+}
+
+impl StereoStage {
+    pub fn from_params(mono_downmix: bool, balance: f32) -> Self {
+        let mut s = Self::default();
+        s.update(mono_downmix, balance);
+        s
+    }
+
+    pub fn update(&mut self, mono_downmix: bool, balance: f32) {
+        self.mono_downmix = mono_downmix;
+        self.balance = balance.clamp(-1.0, 1.0);
+        if self.balance < 0.0 {
+            self.left_gain = 1.0;
+            self.right_gain = (1.0 + self.balance).clamp(0.0, 1.0);
+        } else {
+            self.left_gain = (1.0 - self.balance).clamp(0.0, 1.0);
+            self.right_gain = 1.0;
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.channels >= 2 && (self.mono_downmix || self.balance.abs() >= 1e-4)
+    }
+}
+
+impl DspStage for StereoStage {
+    fn name(&self) -> &'static str {
+        "StereoControl"
+    }
+
+    fn configure(&mut self, _sample_rate: u32, channels: u16) {
+        self.channels = (channels as usize).max(1);
+    }
+
+    fn process(&mut self, interleaved_pcm: &mut [f32]) {
+        if !self.is_active() {
+            return;
+        }
+        let apply_balance = self.balance.abs() >= 1e-4;
+        for frame in interleaved_pcm.chunks_mut(self.channels) {
+            let (mut l, mut r) = (frame[0], frame[1]);
+            if self.mono_downmix {
+                let m = 0.5 * (l + r);
+                l = m;
+                r = m;
+            }
+            if apply_balance {
+                l *= self.left_gain;
+                r *= self.right_gain;
+            }
+            frame[0] = l;
+            frame[1] = r;
+        }
+    }
+
+    fn reset(&mut self) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,5 +244,38 @@ mod tests {
             ramp.next_gain();
         }
         assert!(ramp.next_gain() > 0.99);
+    }
+
+    #[test]
+    fn stereo_stage_mono_and_attenuative_balance_work() {
+        let mut center = StereoStage::from_params(false, 0.0);
+        center.configure(48_000, 2);
+        let original = vec![0.8_f32, -0.4, 0.2, 0.6];
+        let mut buf = original.clone();
+        center.process(&mut buf);
+        assert_eq!(original, buf);
+
+        let mut mono = StereoStage::from_params(true, 0.0);
+        mono.configure(48_000, 2);
+        let mut mbuf = original.clone();
+        mono.process(&mut mbuf);
+        assert!((mbuf[0] - 0.2).abs() < 1e-6);
+        assert!((mbuf[1] - 0.2).abs() < 1e-6);
+        assert!((mbuf[2] - 0.4).abs() < 1e-6);
+        assert!((mbuf[3] - 0.4).abs() < 1e-6);
+
+        let mut left_bias = StereoStage::from_params(false, -0.5);
+        left_bias.configure(48_000, 2);
+        let mut lbuf = vec![0.8_f32, 0.8];
+        left_bias.process(&mut lbuf);
+        assert!((lbuf[0] - 0.8).abs() < 1e-6);
+        assert!((lbuf[1] - 0.4).abs() < 1e-6);
+
+        let mut hard_right = StereoStage::from_params(false, 1.0);
+        hard_right.configure(48_000, 2);
+        let mut rbuf = vec![0.9_f32, 0.6];
+        hard_right.process(&mut rbuf);
+        assert!((rbuf[0]).abs() < 1e-6);
+        assert!((rbuf[1] - 0.6).abs() < 1e-6);
     }
 }

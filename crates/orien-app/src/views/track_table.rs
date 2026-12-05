@@ -8,6 +8,46 @@ use orien_library::TrackSort;
 use orien_ui::{Button, Icon, IconButton, Theme, format_duration_ms};
 use std::sync::Arc;
 
+pub(crate) fn render_quick_filter_bar(
+    state: &AppState,
+    entity: &Entity<AppState>,
+    matched: usize,
+    total: usize,
+    noun: &'static str,
+    cx: &App,
+) -> gpui::Div {
+    let theme = Theme::get(cx);
+    let has_filter = !state.view_filter_query.trim().is_empty();
+    let count_text: SharedString = if has_filter {
+        format!("{matched} of {total} {noun}").into()
+    } else {
+        format!("{total} {noun}").into()
+    };
+    let e_clear = entity.clone();
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.text_muted)
+                .child(count_text),
+        )
+        .child(div().w(px(210.0)).child(state.view_filter_input.clone()))
+        .when(has_filter, |el| {
+            el.child(
+                IconButton::new("quick-filter-clear", Icon::Close)
+                    .size(24.0)
+                    .icon_size(12.0)
+                    .on_click(move |_, _, cx| {
+                        e_clear.update(cx, |s, cx| s.clear_view_filter(cx));
+                    }),
+            )
+        })
+}
+
 pub fn render_track_table(
     state: &AppState,
     entity: &Entity<AppState>,
@@ -29,9 +69,16 @@ pub fn render_track_table(
     let playback_playing = state.playback_state == PlaybackState::Playing;
     let position_ms = state.position_ms;
     let selected_idx = state.selected_track_index;
-    let track_count = tracks.len();
-    let tracks_arc = Arc::clone(tracks);
-    let tracks_for_shuffle = Arc::clone(tracks);
+    let show_quick_filter = state.route_supports_quick_filter();
+    let total_unfiltered = tracks.len();
+    let filtered = if show_quick_filter {
+        state.filtered_tracks(tracks)
+    } else {
+        Arc::clone(tracks)
+    };
+    let track_count = filtered.len();
+    let tracks_arc = Arc::clone(&filtered);
+    let tracks_for_shuffle = Arc::clone(&filtered);
     let entity_for_list = entity.clone();
     let e_shuffle = entity.clone();
     let e_empty_add = entity.clone();
@@ -121,12 +168,24 @@ pub fn render_track_table(
                         .flex()
                         .items_center()
                         .gap(px(12.0))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(text_muted)
-                                .child(format!("{track_count} tracks")),
-                        )
+                        .when(show_quick_filter, |el| {
+                            el.child(render_quick_filter_bar(
+                                state,
+                                entity,
+                                track_count,
+                                total_unfiltered,
+                                "tracks",
+                                cx,
+                            ))
+                        })
+                        .when(!show_quick_filter, |el| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(text_muted)
+                                    .child(format!("{track_count} tracks")),
+                            )
+                        })
                         .when(track_count > 0, |el| {
                             el.child(
                                 Button::new("tracks-shuffle-btn", "Shuffle")

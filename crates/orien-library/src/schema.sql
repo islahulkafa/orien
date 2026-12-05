@@ -105,3 +105,21 @@ CREATE TABLE IF NOT EXISTS playlist_items (
 
 CREATE INDEX IF NOT EXISTS idx_playlist_items_order
     ON playlist_items (playlist_id, position, id);
+
+CREATE TABLE IF NOT EXISTS scrobble_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    title TEXT NOT NULL,
+    album TEXT NOT NULL,
+    duration_secs INTEGER NOT NULL,
+    listened_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS remote_art_cache (
+    cache_key TEXT PRIMARY KEY NOT NULL,
+    image_url TEXT,
+    updated_at INTEGER NOT NULL
+);

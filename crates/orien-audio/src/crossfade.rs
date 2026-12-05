@@ -82,7 +82,8 @@ impl CrossfadeMixer {
 
         for f in 0..frames {
             let t = (self.elapsed_frames as f32 / self.total_frames as f32).clamp(0.0, 1.0);
-            let angle = t * FRAC_PI_2;
+            let t_smooth = t * t * (3.0 - 2.0 * t);
+            let angle = t_smooth * FRAC_PI_2;
             let g_out = angle.cos();
             let g_in = angle.sin();
 

@@ -43,6 +43,14 @@ impl OsMediaBridge {
         std::thread::Builder::new()
             .name("orien-os-media".to_string())
             .spawn(move || {
+                #[cfg(target_os = "windows")]
+                let _com_init = unsafe {
+                    windows::Win32::System::Com::CoInitializeEx(
+                        None,
+                        windows::Win32::System::Com::COINIT_MULTITHREADED,
+                    )
+                };
+
                 let hwnd = raw_hwnd.map(|h| h as *mut std::ffi::c_void);
                 let config = PlatformConfig {
                     dbus_name: "orien",
@@ -77,13 +85,25 @@ impl OsMediaBridge {
                             duration_ms,
                             cover_url,
                         } => {
-                            let _ = controls.set_metadata(MediaMetadata {
+                            let res = controls.set_metadata(MediaMetadata {
                                 title: Some(&title),
                                 artist: Some(&artist),
                                 album: Some(&album),
                                 duration: Some(Duration::from_millis(duration_ms)),
                                 cover_url: cover_url.as_deref(),
                             });
+                            if let Err(err) = res {
+                                tracing::warn!(
+                                    "OS media set_metadata failed ({err:?}); retrying without cover"
+                                );
+                                let _ = controls.set_metadata(MediaMetadata {
+                                    title: Some(&title),
+                                    artist: Some(&artist),
+                                    album: Some(&album),
+                                    duration: Some(Duration::from_millis(duration_ms)),
+                                    cover_url: None,
+                                });
+                            }
                         }
                         OsMediaUpdate::ClearMetadata => {
                             let _ = controls.set_metadata(MediaMetadata::default());
@@ -128,11 +148,21 @@ impl OsMediaBridge {
 
 fn path_to_file_url(p: &Path) -> String {
     let pb: PathBuf = p.to_path_buf();
-    let s = pb.to_string_lossy().replace('\\', "/");
-    if s.starts_with('/') {
+    #[cfg(target_os = "windows")]
+    {
+        // souvlaki trims "file://" before passing to StorageFile::GetFileFromPathAsync,
+        // which requires a Windows path without a leading slash.
+        let s = pb.to_string_lossy().replace('/', "\\");
         format!("file://{s}")
-    } else {
-        format!("file:///{s}")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let s = pb.to_string_lossy().replace('\\', "/");
+        if s.starts_with('/') {
+            format!("file://{s}")
+        } else {
+            format!("file:///{s}")
+        }
     }
 }
 
@@ -148,5 +178,20 @@ fn map_event(event: MediaControlEvent) -> Option<OsMediaCommand> {
             Some(OsMediaCommand::SeekToMs(pos.0.as_millis() as u64))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_file_url_strips_cleanly_for_souvlaki() {
+        let url = path_to_file_url(Path::new(r"C:\Users\Test\cover.png"));
+        let stripped = url.trim_start_matches("file://");
+        #[cfg(target_os = "windows")]
+        assert_eq!(stripped, r"C:\Users\Test\cover.png");
+        #[cfg(not(target_os = "windows"))]
+        assert!(stripped.starts_with('/'));
     }
 }

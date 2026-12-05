@@ -3814,6 +3814,7 @@ dependencies = [
  "souvlaki",
  "thiserror 2.0.21",
  "tracing",
+ "ureq",
  "windows 0.62.2",
 ]
 

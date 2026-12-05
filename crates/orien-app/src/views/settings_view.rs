@@ -1,9 +1,12 @@
-use crate::state::AppState;
+use crate::state::{AppState, DspPopoverTab, SettingsTab};
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
-use orien_core::{HotkeyAction, OutputMode, ReplayGainMode, ThemeMode};
+use orien_core::{
+    Bs2bPreset, BufferProfile, DitherMode, EqMode, HotkeyAction, OutputMode, ReplayGainMode,
+    ThemeMode,
+};
 use orien_ui::{Button, Icon, Slider, Theme, ToggleSwitch};
 
 pub fn render_settings_view(
@@ -25,6 +28,16 @@ pub fn render_settings_view(
     let e_file_assoc = entity.clone();
     let e_hotkeys_en = entity.clone();
     let e_hotkeys_reset = entity.clone();
+    let e_discord_en = entity.clone();
+    let e_discord_art = entity.clone();
+    let e_discord_save = entity.clone();
+    let e_lb_en = entity.clone();
+    let e_lb_save = entity.clone();
+    let e_lfm_en = entity.clone();
+    let e_lfm_connect = entity.clone();
+    let e_lfm_complete = entity.clone();
+    let e_lfm_disconnect = entity.clone();
+    let e_scrobble_flush = entity.clone();
     let e_anim_grad = entity.clone();
     let e_vis = entity.clone();
 
@@ -79,9 +92,28 @@ pub fn render_settings_view(
     let xfade = &state.config.crossfade;
     let xfade_norm = ((xfade.duration_secs - 1.0) / 11.0).clamp(0.0, 1.0);
     let xfade_label: SharedString = format!("{:.1} s", xfade.duration_secs).into();
-    let eq_status_label: SharedString = if state.config.eq.enabled {
-        let name = state.config.eq.active_preset.as_deref().unwrap_or("Custom");
-        format!("Active ({name})").into()
+    let eq_status_label: SharedString = if state.config.dsp.bypass_all {
+        "Direct Bypassed".into()
+    } else if state.config.eq.enabled {
+        match state.config.eq.mode {
+            EqMode::Graphic => {
+                let name = state.config.eq.active_preset.as_deref().unwrap_or("Custom");
+                format!("Graphic ({name})").into()
+            }
+            EqMode::Parametric => {
+                let name = state
+                    .config
+                    .eq
+                    .active_parametric_profile
+                    .as_deref()
+                    .unwrap_or("Custom");
+                format!(
+                    "Parametric ({name}, {} bands)",
+                    state.config.eq.parametric_bands.len()
+                )
+                .into()
+            }
+        }
     } else {
         "Bypassed".into()
     };
@@ -174,6 +206,52 @@ pub fn render_settings_view(
             )
     };
 
+    let active_tab = state.settings_tab;
+    let tab_bar = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .pb(px(4.0))
+        .border_b_1()
+        .border_color(theme.border_subtle)
+        .children(SettingsTab::ALL.into_iter().enumerate().map(|(idx, tab)| {
+            let is_active = active_tab == tab;
+            let e_tab = entity.clone();
+            div()
+                .id(("settings-tab", idx))
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .text_xs()
+                .font_weight(if is_active {
+                    gpui::FontWeight::SEMIBOLD
+                } else {
+                    gpui::FontWeight::MEDIUM
+                })
+                .cursor_pointer()
+                .bg(if is_active {
+                    theme.surface_active
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(if is_active {
+                    theme.text_primary
+                } else {
+                    theme.text_secondary
+                })
+                .hover(|s| {
+                    s.bg(if is_active {
+                        theme.surface_active
+                    } else {
+                        theme.surface_hover
+                    })
+                })
+                .on_click(move |_, _, cx| {
+                    e_tab.update(cx, |s, cx| s.set_settings_tab(tab, cx));
+                })
+                .child(tab.label())
+        }));
+
     div()
         .id("settings-scroll")
         .flex_1()
@@ -194,33 +272,37 @@ pub fn render_settings_view(
                         .text_color(theme.text_primary)
                         .child("Settings"),
                 )
-                .child(
-                    section("Music Library")
-                        .children(root_rows)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    Button::new("settings-add-folder", "Add Music Folder")
-                                        .primary(true)
-                                        .on_click(move |_, _, cx| {
-                                            e_add.update(cx, |s, cx| s.add_music_folder(cx));
-                                        }),
-                                )
-                                .child(Button::new("settings-rescan", "Rescan Library").on_click(
-                                    move |_, _, cx| {
-                                        e_scan.update(cx, |s, cx| {
-                                            s.trigger_scan();
-                                            cx.notify();
-                                        });
-                                    },
-                                )),
-                        ),
-                )
-                .child(
-                    section("Audio Engine")
+                .child(tab_bar)
+                .when(active_tab == SettingsTab::Library, |el| {
+                    el.child(
+                        section("Music Library")
+                            .children(root_rows)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        Button::new("settings-add-folder", "Add Music Folder")
+                                            .primary(true)
+                                            .on_click(move |_, _, cx| {
+                                                e_add.update(cx, |s, cx| s.add_music_folder(cx));
+                                            }),
+                                    )
+                                    .child(Button::new("settings-rescan", "Rescan Library").on_click(
+                                        move |_, _, cx| {
+                                            e_scan.update(cx, |s, cx| {
+                                                s.trigger_scan();
+                                                cx.notify();
+                                            });
+                                        },
+                                    )),
+                            ),
+                    )
+                })
+                .when(active_tab == SettingsTab::Audio, |el| {
+                    el.child(
+                        section("Audio Engine")
                         .child(
                             div()
                                 .flex()
@@ -359,6 +441,82 @@ pub fn render_settings_view(
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_secondary)
+                                                .child("Output Dithering"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_muted)
+                                                .child("Auto applies 1-LSB TPDF dither on 16/24-bit integer output only when DSP, ReplayGain, resampling, or volume attenuation is active."),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(6.0))
+                                        .children(DitherMode::ALL.into_iter().enumerate().map(|(idx, mode)| {
+                                            let e = entity.clone();
+                                            Button::new(("dither-mode", idx), mode.label())
+                                                .primary(state.config.dither_mode == mode)
+                                                .on_click(move |_, _, cx| {
+                                                    e.update(cx, |s, cx| s.set_dither_mode(mode, cx));
+                                                })
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_secondary)
+                                                .child("Output Buffer Latency"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_muted)
+                                                .child("Scales ring buffer capacity (150 / 350 / 700 ms) and WASAPI Exclusive hardware period."),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(6.0))
+                                        .children(BufferProfile::ALL.into_iter().enumerate().map(|(idx, profile)| {
+                                            let e = entity.clone();
+                                            Button::new(("buffer-profile", idx), profile.label())
+                                                .primary(state.config.buffer_profile == profile)
+                                                .on_click(move |_, _, cx| {
+                                                    e.update(cx, |s, cx| s.set_buffer_profile(profile, cx));
+                                                })
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
                                 .child(
                                     div()
                                         .text_xs()
@@ -377,9 +535,10 @@ pub fn render_settings_view(
                                                 .child(eq_status_label),
                                         )
                                         .child(
-                                            Button::new("settings-open-eq", "Open Equalizer")
+                                            Button::new("settings-open-eq", "Open DSP")
                                                 .on_click(move |_, _, cx| {
                                                     e_eq_open.update(cx, |s, cx| {
+                                                        s.dsp_popover_tab = DspPopoverTab::Equalizer;
                                                         s.show_eq_popover = true;
                                                         s.show_signal_popover = false;
                                                         cx.notify();
@@ -506,9 +665,182 @@ pub fn render_settings_view(
                                 )
                                 .children(device_rows),
                         ),
-                )
-                .child(
-                    section("Desktop Behavior")
+                    )
+                    .child({
+                        let dsp = &state.config.dsp;
+                        let e_bypass = entity.clone();
+                        let e_bs2b = entity.clone();
+                        let e_bal = entity.clone();
+                        let e_bal_reset = entity.clone();
+                        let e_mono = entity.clone();
+                        let e_open_spatial = entity.clone();
+
+                        let bal_norm = ((dsp.balance + 1.0) * 0.5).clamp(0.0, 1.0);
+                        let bal_pct = (dsp.balance * 100.0).round() as i32;
+                        let bal_label: SharedString = if bal_pct == 0 {
+                            "Center".into()
+                        } else if bal_pct < 0 {
+                            format!("L {}%", bal_pct.abs()).into()
+                        } else {
+                            format!("R {}%", bal_pct).into()
+                        };
+
+                        section("Audiophile DSP")
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(16.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.text_secondary)
+                                                    .child("Direct / Bypass All DSP"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.text_muted)
+                                                    .child("Cleanly bypasses EQ, BS2B crossfeed, stereo balance, mono downmix, and limiter for bit-perfect output."),
+                                            ),
+                                    )
+                                    .child(
+                                        ToggleSwitch::new("settings-dsp-bypass", dsp.bypass_all)
+                                            .on_toggle(move |_, _, cx| {
+                                                e_bypass.update(cx, |s, cx| {
+                                                    s.set_dsp_bypass_all(!s.config.dsp.bypass_all, cx)
+                                                });
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_secondary)
+                                            .child("Headphone Crossfeed (BS2B)"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .children(Bs2bPreset::ALL.into_iter().enumerate().map(|(idx, preset)| {
+                                                let e = entity.clone();
+                                                let active = dsp.bs2b.enabled && dsp.bs2b.preset == preset;
+                                                Button::new(("settings-bs2b-preset", idx), preset.label())
+                                                    .primary(active)
+                                                    .on_click(move |_, _, cx| {
+                                                        e.update(cx, |s, cx| s.set_bs2b_preset(preset, cx));
+                                                    })
+                                            }))
+                                            .child(
+                                                ToggleSwitch::new("settings-bs2b-en", dsp.bs2b.enabled)
+                                                    .on_toggle(move |_, _, cx| {
+                                                        e_bs2b.update(cx, |s, cx| {
+                                                            s.set_bs2b_enabled(!s.config.dsp.bs2b.enabled, cx)
+                                                        });
+                                                    }),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_secondary)
+                                            .child("Stereo L / R Balance"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                Slider::new("settings-bal-slider", bal_norm)
+                                                    .width(140.0)
+                                                    .on_change(move |v, _, cx| {
+                                                        let bal = (v * 2.0) - 1.0;
+                                                        e_bal.update(cx, |s, cx| s.set_stereo_balance(bal, cx));
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(54.0))
+                                                    .text_right()
+                                                    .text_xs()
+                                                    .text_color(theme.text_primary)
+                                                    .child(bal_label),
+                                            )
+                                            .child(
+                                                Button::new("settings-bal-center", "Center").on_click(
+                                                    move |_, _, cx| {
+                                                        e_bal_reset.update(cx, |s, cx| {
+                                                            s.set_stereo_balance(0.0, cx)
+                                                        });
+                                                    },
+                                                ),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_secondary)
+                                            .child("Mono Downmix"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                Button::new("settings-open-spatial", "Custom BS2B & AutoEQ").on_click(
+                                                    move |_, _, cx| {
+                                                        e_open_spatial.update(cx, |s, cx| {
+                                                            s.dsp_popover_tab = DspPopoverTab::Spatial;
+                                                            s.show_eq_popover = true;
+                                                            s.show_signal_popover = false;
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                ),
+                                            )
+                                            .child(
+                                                ToggleSwitch::new("settings-mono-en", dsp.mono_downmix)
+                                                    .on_toggle(move |_, _, cx| {
+                                                        e_mono.update(cx, |s, cx| {
+                                                            s.set_mono_downmix(!s.config.dsp.mono_downmix, cx)
+                                                        });
+                                                    }),
+                                            ),
+                                    ),
+                            )
+                    })
+                })
+                .when(active_tab == SettingsTab::Desktop, |el| {
+                    el.child(
+                        section("Desktop Behavior")
                         .child(
                             div()
                                 .flex()
@@ -545,6 +877,46 @@ pub fn render_settings_view(
                                     }),
                                 ),
                         )
+                        .child({
+                            let e_tb = entity.clone();
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_primary)
+                                                .child("Windows Taskbar Controls & Progress"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_muted)
+                                                .child("Show Previous, Play/Pause, and Next hover buttons and a live playback progress bar on the Windows taskbar icon."),
+                                        ),
+                                )
+                                .child(
+                                    ToggleSwitch::new(
+                                        "toggle-taskbar-controls",
+                                        state.config.enable_taskbar_controls,
+                                    )
+                                    .on_toggle(move |_, _, cx| {
+                                        e_tb.update(cx, |s, cx| {
+                                            s.set_taskbar_controls_enabled(
+                                                !s.config.enable_taskbar_controls,
+                                                cx,
+                                            )
+                                        });
+                                    }),
+                                )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -593,9 +965,11 @@ pub fn render_settings_view(
                                     }),
                                 ),
                         ),
-                )
-                .child(
-                    section("Global Hotkeys")
+                    )
+                })
+                .when(active_tab == SettingsTab::Hotkeys, |el| {
+                    el.child(
+                        section("Global Hotkeys")
                         .child(
                             div()
                                 .flex()
@@ -739,9 +1113,256 @@ pub fn render_settings_view(
                                         }),
                                 ),
                         ),
-                )
-                .child(
-                    section("Lyrics").child(
+                    )
+                })
+                .when(active_tab == SettingsTab::Integrations, |el| {
+                    el.child(
+                        section("Scrobbling & Discord")
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_primary)
+                                                .child("Discord Rich Presence"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_muted)
+                                                .child(if state.discord_status.is_empty() {
+                                                    "Show currently playing track and live progress in Discord Desktop.".to_string()
+                                                } else {
+                                                    format!("Status: {}", state.discord_status)
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    ToggleSwitch::new(
+                                        "toggle-discord-rpc",
+                                        state.config.discord_rpc.enabled,
+                                    )
+                                    .on_toggle(move |_, _, cx| {
+                                        e_discord_en.update(cx, |s, cx| s.toggle_discord_rpc(cx));
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().flex_1().child(state.discord_client_id_input.clone()))
+                                .child(Button::new("btn-discord-save", "Save ID").on_click(
+                                    move |_, _, cx| {
+                                        e_discord_save
+                                            .update(cx, |s, cx| s.save_discord_client_id(cx));
+                                    },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.text_secondary)
+                                        .child("Fetch Online Album Artwork for Discord (cached in SQLite)"),
+                                )
+                                .child(
+                                    ToggleSwitch::new(
+                                        "toggle-discord-art",
+                                        state.config.discord_rpc.fetch_online_artwork,
+                                    )
+                                    .on_toggle(move |_, _, cx| {
+                                        e_discord_art
+                                            .update(cx, |s, cx| s.toggle_discord_artwork(cx));
+                                    }),
+                                ),
+                        )
+                        .child(div().h(px(1.0)).bg(theme.border_subtle).my(px(4.0)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_primary)
+                                                .child("ListenBrainz"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_muted)
+                                                .child("Submit Now Playing and listens (also supports self-hosted Maloja/Koito endpoints)."),
+                                        ),
+                                )
+                                .child(
+                                    ToggleSwitch::new(
+                                        "toggle-listenbrainz",
+                                        state.config.scrobble.listenbrainz.enabled,
+                                    )
+                                    .on_toggle(move |_, _, cx| {
+                                        e_lb_en.update(cx, |s, cx| s.toggle_listenbrainz(cx));
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().w(px(230.0)).child(state.lb_url_input.clone()))
+                                .child(div().flex_1().child(state.lb_token_input.clone()))
+                                .child(Button::new("btn-lb-verify", "Save & Verify").on_click(
+                                    move |_, _, cx| {
+                                        e_lb_save.update(cx, |s, cx| {
+                                            s.save_and_verify_listenbrainz(cx);
+                                        });
+                                    },
+                                )),
+                        )
+                        .child(div().h(px(1.0)).bg(theme.border_subtle).my(px(4.0)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_primary)
+                                                .child("Last.fm"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_muted)
+                                                .child(if state.config.scrobble.lastfm.session_key.is_empty() {
+                                                    "Enter your Last.fm API key and secret, then authorize via browser.".to_string()
+                                                } else if state.config.scrobble.lastfm.username.is_empty() {
+                                                    "Connected to Last.fm.".to_string()
+                                                } else {
+                                                    format!("Connected as {}", state.config.scrobble.lastfm.username)
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    ToggleSwitch::new(
+                                        "toggle-lastfm",
+                                        state.config.scrobble.lastfm.enabled,
+                                    )
+                                    .on_toggle(move |_, _, cx| {
+                                        e_lfm_en.update(cx, |s, cx| s.toggle_lastfm(cx));
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().flex_1().child(state.lfm_key_input.clone()))
+                                .child(div().flex_1().child(state.lfm_secret_input.clone())),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(Button::new("btn-lfm-connect", "Connect Last.fm").on_click(
+                                            move |_, _, cx| {
+                                                e_lfm_connect.update(cx, |s, cx| {
+                                                    s.begin_lastfm_auth(cx);
+                                                });
+                                            },
+                                        ))
+                                        .when(state.lastfm_pending_token.is_some(), |el| {
+                                            el.child(
+                                                Button::new("btn-lfm-complete", "Complete Auth")
+                                                    .primary(true)
+                                                    .on_click(move |_, _, cx| {
+                                                        e_lfm_complete.update(cx, |s, cx| {
+                                                            s.complete_lastfm_auth(cx);
+                                                        });
+                                                    }),
+                                            )
+                                        })
+                                        .when(!state.config.scrobble.lastfm.session_key.is_empty(), |el| {
+                                            el.child(Button::new("btn-lfm-disconnect", "Disconnect").on_click(
+                                                move |_, _, cx| {
+                                                    e_lfm_disconnect.update(cx, |s, cx| {
+                                                        s.disconnect_lastfm(cx);
+                                                    });
+                                                },
+                                            ))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_muted)
+                                                .child(format!("Offline queue: {}", state.pending_scrobbles)),
+                                        )
+                                        .child(Button::new("btn-scrobble-flush", "Flush Now").on_click(
+                                            move |_, _, cx| {
+                                                e_scrobble_flush.update(cx, |s, cx| {
+                                                    s.flush_scrobble_queue(cx);
+                                                });
+                                            },
+                                        )),
+                                ),
+                        )
+                        .when_some(state.scrobble_notice.as_ref(), |el, msg| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.accent_primary)
+                                    .child(msg.clone()),
+                            )
+                        }),
+                    )
+                })
+                .when(active_tab == SettingsTab::Library, |el| {
+                    el.child(
+                        section("Lyrics").child(
                         div()
                             .flex()
                             .items_center()
@@ -774,10 +1395,12 @@ pub fn render_settings_view(
                                     e_online.update(cx, |s, cx| s.toggle_online_lyrics(cx));
                                 }),
                             ),
-                    ),
-                )
-                .child(
-                    section("Appearance")
+                        ),
+                    )
+                })
+                .when(active_tab == SettingsTab::Desktop, |el| {
+                    el.child(
+                        section("Appearance")
                         .child(
                             div()
                                 .flex()
@@ -850,7 +1473,8 @@ pub fn render_settings_view(
                                     }),
                                 ),
                         ),
-                ),
+                    )
+                }),
         )
 }
 

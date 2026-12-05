@@ -1,4 +1,4 @@
-use orien_core::{PlaybackState, TrackId};
+use orien_core::{DitherMode, PlaybackState, TrackId};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 /// Boundary marker pushed alongside PCM samples to signal a gapless track transition
@@ -27,6 +27,9 @@ pub struct AtomicTelemetry {
     pub flush_ring: AtomicBool,
     pub limiter_reduction_db_bits: AtomicU32,
     pub limiter_engaged: AtomicBool,
+    pub dither_mode: AtomicU8,
+    pub signal_modified: AtomicBool,
+    pub dither_active: AtomicBool,
 }
 
 impl Default for AtomicTelemetry {
@@ -45,6 +48,9 @@ impl Default for AtomicTelemetry {
             flush_ring: AtomicBool::new(false),
             limiter_reduction_db_bits: AtomicU32::new(0.0_f32.to_bits()),
             limiter_engaged: AtomicBool::new(false),
+            dither_mode: AtomicU8::new(DitherMode::Auto.as_u8()),
+            signal_modified: AtomicBool::new(false),
+            dither_active: AtomicBool::new(false),
         }
     }
 }
@@ -126,5 +132,29 @@ impl AtomicTelemetry {
             self.limiter_engaged.load(Ordering::Acquire),
             f32::from_bits(self.limiter_reduction_db_bits.load(Ordering::Acquire)),
         )
+    }
+
+    pub fn set_dither_mode(&self, mode: DitherMode) {
+        self.dither_mode.store(mode.as_u8(), Ordering::Release);
+    }
+
+    pub fn dither_mode(&self) -> DitherMode {
+        DitherMode::from_u8(self.dither_mode.load(Ordering::Acquire))
+    }
+
+    pub fn set_signal_modified(&self, modified: bool) {
+        self.signal_modified.store(modified, Ordering::Release);
+    }
+
+    pub fn signal_modified(&self) -> bool {
+        self.signal_modified.load(Ordering::Acquire)
+    }
+
+    pub fn set_dither_active(&self, active: bool) {
+        self.dither_active.store(active, Ordering::Release);
+    }
+
+    pub fn dither_active(&self) -> bool {
+        self.dither_active.load(Ordering::Acquire)
     }
 }

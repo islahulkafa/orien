@@ -13,6 +13,7 @@ pub struct TextInput {
     cursor: usize,
     placeholder: SharedString,
     leading_icon: Option<Icon>,
+    masked: bool,
     on_change: Option<ChangeCallback>,
     on_submit: Option<SubmitCallback>,
 }
@@ -25,6 +26,7 @@ impl TextInput {
             cursor: 0,
             placeholder: placeholder.into(),
             leading_icon: None,
+            masked: false,
             on_change: None,
             on_submit: None,
         }
@@ -32,6 +34,10 @@ impl TextInput {
 
     pub fn set_leading_icon(&mut self, icon: Option<Icon>) {
         self.leading_icon = icon;
+    }
+
+    pub fn set_masked(&mut self, masked: bool) {
+        self.masked = masked;
     }
 
     pub fn on_change(mut self, cb: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
@@ -172,8 +178,17 @@ impl Render for TextInput {
             theme.border_subtle
         };
 
-        let before = self.value[..self.cursor].to_string();
-        let after = self.value[self.cursor..].to_string();
+        let (before, after) = if self.masked {
+            (
+                "•".repeat(self.value[..self.cursor].chars().count()),
+                "•".repeat(self.value[self.cursor..].chars().count()),
+            )
+        } else {
+            (
+                self.value[..self.cursor].to_string(),
+                self.value[self.cursor..].to_string(),
+            )
+        };
 
         div()
             .track_focus(&self.focus_handle)

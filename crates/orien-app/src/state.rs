@@ -5,10 +5,12 @@ use orien_audio::{
     analyze_file_loudness, compute_album_gain_db, compute_waveform_peaks,
 };
 use orien_core::{
-    AbLoop, Album, AlbumId, Artist, ArtistId, AudioDeviceInfo, Config, EQ_BAND_COUNT, EqPreset,
-    FolderEntry, GlobalHotkeysConfig, HotkeyAction, HotkeyBinding, Lyrics, OutputMode,
-    PlaybackQueue, PlaybackState, Playlist, PlaylistId, ReplayGainMode, SessionState, SignalPath,
-    ThemeMode, Track, TrackId, WAVEFORM_BINS,
+    AbLoop, Album, AlbumId, AlbumSort, Artist, ArtistId, ArtistSort, AudioDeviceInfo, Bs2bPreset,
+    BufferProfile, Config, DitherMode, EQ_BAND_COUNT, EqMode, EqPreset, FolderEntry,
+    GlobalHotkeysConfig, HotkeyAction, HotkeyBinding, Lyrics, OutputMode, ParametricBand,
+    ParametricFilterType, ParametricProfile, PlaybackQueue, PlaybackState, Playlist, PlaylistId,
+    ReplayGainMode, ScrobbleProvider, SessionState, SignalPath, ThemeMode, Track, TrackId,
+    WAVEFORM_BINS, format_equalizer_apo_txt, parse_equalizer_apo_txt,
 };
 use orien_library::{
     AlbumTagUpdate, ArtSize, ArtworkCache, ArtworkEdit, AudioFileDetails, LibraryService,
@@ -18,10 +20,14 @@ use orien_library::{
     write_track_tags,
 };
 use orien_platform::{
-    AppPaths, GlobalHotkeyBridge, IpcCommand, OsMediaBridge, OsMediaCommand, SingleInstanceGuard,
-    SystemTrayBridge, TrayCommand, apply_window_icon, is_file_associations_registered,
-    pick_artwork_image_file, pick_m3u_export_file, pick_m3u_import_file, pick_music_folder,
-    register_file_associations, tray_channel, unregister_file_associations,
+    AppPaths, DiscordActivity, DiscordRpcBridge, GlobalHotkeyBridge, IpcCommand, OsMediaBridge,
+    OsMediaCommand, ScrobbleTracker, SingleInstanceGuard, SystemTrayBridge, TaskbarBridge,
+    TaskbarCommand, TrayCommand, apply_window_icon, is_file_associations_registered,
+    lastfm_get_session, lastfm_get_token, lookup_itunes_artwork_url, open_url_in_browser,
+    pick_artwork_image_file, pick_eq_export_file, pick_eq_import_file, pick_m3u_export_file,
+    pick_m3u_import_file, pick_music_folder, register_file_associations, submit_lastfm_now_playing,
+    submit_lastfm_scrobble, submit_listenbrainz_now_playing, submit_listenbrainz_scrobble,
+    tray_channel, unix_now_secs, unregister_file_associations, validate_listenbrainz_token,
 };
 use orien_ui::{TextInput, Theme, create_text_input};
 use std::collections::HashMap;
@@ -61,6 +67,43 @@ pub enum PlaylistModalState {
 pub enum TagEditorTab {
     Tags,
     StreamInfo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DspPopoverTab {
+    #[default]
+    Equalizer,
+    Spatial,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Audio,
+    Library,
+    Desktop,
+    Hotkeys,
+    Integrations,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 5] = [
+        Self::Audio,
+        Self::Library,
+        Self::Desktop,
+        Self::Hotkeys,
+        Self::Integrations,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Audio => "Audio",
+            Self::Library => "Library",
+            Self::Desktop => "Desktop",
+            Self::Hotkeys => "Hotkeys",
+            Self::Integrations => "Integrations",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +160,8 @@ pub struct AppState {
     pub os_cmd_rx: Receiver<OsMediaCommand>,
     pub tray: Option<SystemTrayBridge>,
     pub tray_rx: Receiver<TrayCommand>,
+    pub taskbar: Option<TaskbarBridge>,
+    pub taskbar_rx: Receiver<TaskbarCommand>,
     pub ipc_rx: Option<Receiver<IpcCommand>>,
     pub hotkey_bridge: GlobalHotkeyBridge,
     pub hotkey_rx: Receiver<HotkeyAction>,
@@ -126,6 +171,15 @@ pub struct AppState {
     pub pending_mini_player_toggle: bool,
     pub file_assoc_registered: bool,
     pub file_assoc_notice: Option<String>,
+    pub scrobble_tracker: ScrobbleTracker,
+    pub scrobble_notice: Option<String>,
+    pub lastfm_pending_token: Option<String>,
+    pub pending_scrobbles: usize,
+    pub discord_rpc: DiscordRpcBridge,
+    pub discord_status_rx: Receiver<String>,
+    pub discord_status: String,
+    last_scrobble_tick: Instant,
+    last_scrobble_flush: Instant,
     _single_instance: Option<SingleInstanceGuard>,
     pub raw_hwnd: Option<isize>,
     pub force_quit: bool,
@@ -133,6 +187,7 @@ pub struct AppState {
     pub queue: PlaybackQueue,
 
     pub route: Route,
+    pub settings_tab: SettingsTab,
     pub is_fullscreen: bool,
     pub tracks: Arc<Vec<Track>>,
     pub track_index: HashMap<TrackId, Track>,
@@ -152,10 +207,13 @@ pub struct AppState {
 
     pub sort: TrackSort,
     pub search_query: String,
+    pub view_filter_input: Entity<TextInput>,
+    pub view_filter_query: String,
     pub selected_track_index: Option<usize>,
     pub show_queue: bool,
     pub show_signal_popover: bool,
     pub show_eq_popover: bool,
+    pub dsp_popover_tab: DspPopoverTab,
     pub show_sleep_popover: bool,
     pub show_command_palette: bool,
     pub context_menu: Option<TrackContextMenu>,
@@ -189,6 +247,11 @@ pub struct AppState {
 
     pub palette_input: Entity<TextInput>,
     pub eq_preset_input: Entity<TextInput>,
+    pub lb_url_input: Entity<TextInput>,
+    pub lb_token_input: Entity<TextInput>,
+    pub lfm_key_input: Entity<TextInput>,
+    pub lfm_secret_input: Entity<TextInput>,
+    pub discord_client_id_input: Entity<TextInput>,
     pub playlist_modal: Option<PlaylistModalState>,
     pub playlist_modal_input: Entity<TextInput>,
     pub playlist_status_notice: Option<String>,
@@ -223,7 +286,10 @@ impl AppState {
             config.replay_gain_preamp_db,
             config.output_device.clone(),
             config.eq.clone(),
+            config.dsp.clone(),
             config.output_mode,
+            config.dither_mode,
+            config.buffer_profile,
             config.crossfade.clone(),
             config.shuffle,
         )
@@ -237,9 +303,12 @@ impl AppState {
 
         let (tray_tx, tray_rx) = tray_channel();
         let tray = Some(SystemTrayBridge::start(tray_tx));
+        let (taskbar, taskbar_rx) = TaskbarBridge::attach(raw_hwnd, config.enable_taskbar_controls);
         let ipc_rx = single_instance.as_ref().map(|g| g.rx.clone());
         let (hotkey_bridge, hotkey_rx, hotkey_conflict_rx) =
             GlobalHotkeyBridge::start(config.hotkeys.clone());
+        let (discord_rpc, discord_status_rx) = DiscordRpcBridge::start(config.discord_rpc.clone());
+        let pending_scrobbles = library.read(|db| db.pending_scrobble_count()).unwrap_or(0);
 
         let mut queue = PlaybackQueue::new();
         queue.set_shuffle(config.shuffle);
@@ -250,8 +319,36 @@ impl AppState {
         palette_input.update(cx, |input, _| {
             input.set_leading_icon(Some(orien_ui::Icon::Search))
         });
+        let view_filter_input = create_text_input(cx, "Filter view (Ctrl+F)...");
+        view_filter_input.update(cx, |input, _| {
+            input.set_leading_icon(Some(orien_ui::Icon::Search))
+        });
         let eq_preset_input = create_text_input(cx, "New preset name...");
         let playlist_modal_input = create_text_input(cx, "Playlist name...");
+
+        let lb_url_input = create_text_input(cx, "https://api.listenbrainz.org");
+        lb_url_input.update(cx, |i, cx| {
+            i.set_text(config.scrobble.listenbrainz.api_url.clone(), cx);
+        });
+        let lb_token_input = create_text_input(cx, "ListenBrainz user token...");
+        lb_token_input.update(cx, |i, cx| {
+            i.set_masked(true);
+            i.set_text(config.scrobble.listenbrainz.token.clone(), cx);
+        });
+        let lfm_key_input = create_text_input(cx, "Last.fm API key...");
+        lfm_key_input.update(cx, |i, cx| {
+            i.set_text(config.scrobble.lastfm.api_key.clone(), cx);
+        });
+        let lfm_secret_input = create_text_input(cx, "Last.fm API secret...");
+        lfm_secret_input.update(cx, |i, cx| {
+            i.set_masked(true);
+            i.set_text(config.scrobble.lastfm.api_secret.clone(), cx);
+        });
+        let discord_client_id_input =
+            create_text_input(cx, "Custom Discord Client ID (optional)...");
+        discord_client_id_input.update(cx, |i, cx| {
+            i.set_text(config.discord_rpc.client_id.clone(), cx);
+        });
 
         let mut state = Self {
             paths,
@@ -263,6 +360,8 @@ impl AppState {
             os_cmd_rx,
             tray,
             tray_rx,
+            taskbar,
+            taskbar_rx,
             ipc_rx,
             hotkey_bridge,
             hotkey_rx,
@@ -272,12 +371,22 @@ impl AppState {
             pending_mini_player_toggle: false,
             file_assoc_registered: is_file_associations_registered(),
             file_assoc_notice: None,
+            scrobble_tracker: ScrobbleTracker::default(),
+            scrobble_notice: None,
+            lastfm_pending_token: None,
+            pending_scrobbles,
+            discord_rpc,
+            discord_status_rx,
+            discord_status: String::new(),
+            last_scrobble_tick: Instant::now(),
+            last_scrobble_flush: Instant::now(),
             _single_instance: single_instance,
             raw_hwnd,
             force_quit: false,
             next_ephemeral_id: -1,
             queue,
             route: Route::Tracks,
+            settings_tab: SettingsTab::Audio,
             is_fullscreen: false,
             tracks: Arc::new(Vec::new()),
             track_index: HashMap::new(),
@@ -296,10 +405,13 @@ impl AppState {
             folder_tracks: Arc::new(Vec::new()),
             sort: TrackSort::AlbumOrder,
             search_query: String::new(),
+            view_filter_input,
+            view_filter_query: String::new(),
             selected_track_index: None,
             show_queue: false,
             show_signal_popover: false,
             show_eq_popover: false,
+            dsp_popover_tab: DspPopoverTab::Equalizer,
             show_sleep_popover: false,
             show_command_palette: false,
             context_menu: None,
@@ -330,6 +442,11 @@ impl AppState {
             _watcher: None,
             palette_input,
             eq_preset_input,
+            lb_url_input,
+            lb_token_input,
+            lfm_key_input,
+            lfm_secret_input,
+            discord_client_id_input,
             playlist_modal: None,
             playlist_modal_input,
             playlist_status_notice: None,
@@ -354,6 +471,9 @@ impl AppState {
         if !state.config.library_roots.is_empty() {
             state.trigger_scan();
         }
+        if state.pending_scrobbles > 0 {
+            state.flush_scrobble_queue(cx);
+        }
         state.start_ticker(cx);
         state
     }
@@ -361,6 +481,8 @@ impl AppState {
     pub fn reload_library_async(&self, cx: &mut Context<Self>) {
         let lib = self.library.clone();
         let sort = self.sort;
+        let album_sort = self.config.album_sort;
+        let artist_sort = self.config.artist_sort;
         let query = if self.search_query.trim().is_empty() {
             None
         } else {
@@ -378,8 +500,8 @@ impl AppState {
                     lib.read(|db| {
                         let q = query.as_deref();
                         let tracks = db.query_tracks(sort, q)?;
-                        let albums = db.query_albums(q)?;
-                        let artists = db.query_artists()?;
+                        let albums = db.query_albums_sorted(album_sort, q)?;
+                        let artists = db.query_artists_sorted(artist_sort)?;
                         let favs = db.query_favorites()?;
                         let recent = db.query_recently_played(50)?;
                         let (folder_entries, folder_tracks) =
@@ -561,6 +683,7 @@ impl AppState {
         self._tick_task.take();
         self._bounds_save_task.take();
         self._search_task.take();
+        self.taskbar.take();
         self.tray.take();
     }
 
@@ -688,6 +811,11 @@ impl AppState {
 
     pub fn set_route(&mut self, route: Route, cx: &mut Context<Self>) {
         self.selected_track_index = None;
+        if self.route != route {
+            self.view_filter_query.clear();
+            self.view_filter_input
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
+        }
         self.route = route.clone();
 
         let lib = self.library.clone();
@@ -899,6 +1027,7 @@ impl AppState {
         self.load_or_compute_waveform(&track, cx);
         self.load_lyrics_for_track(&track, cx);
         self.load_cover_hues(&track, cx);
+        self.on_track_playing_started(&track, cx);
 
         if track.id.0 > 0
             && let Ok(db) = self.library.write()
@@ -1056,6 +1185,7 @@ impl AppState {
                 self.audio.send(AudioCommand::Pause);
                 self.os_media
                     .update_playback(PlaybackState::Paused, self.position_ms);
+                self.discord_rpc.clear();
                 self.sync_tray_state();
                 self.save_session();
             }
@@ -1065,6 +1195,7 @@ impl AppState {
                 self.audio.send(AudioCommand::Resume);
                 self.os_media
                     .update_playback(PlaybackState::Playing, self.position_ms);
+                self.sync_discord_presence(cx);
                 self.sync_tray_state();
             }
             PlaybackState::Stopped => {
@@ -1123,6 +1254,9 @@ impl AppState {
         self.last_scrolled_lyric_idx = None;
         self.audio.send(AudioCommand::SeekMs(clamped));
         self.os_media.update_playback(self.playback_state, clamped);
+        if self.playback_state == PlaybackState::Playing {
+            self.sync_discord_presence(cx);
+        }
         self.save_session();
         cx.notify();
     }
@@ -1502,9 +1636,352 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn set_dsp_popover_tab(&mut self, tab: DspPopoverTab, cx: &mut Context<Self>) {
+        self.dsp_popover_tab = tab;
+        cx.notify();
+    }
+
+    pub fn set_eq_mode(&mut self, mode: EqMode, cx: &mut Context<Self>) {
+        self.config.eq.mode = mode;
+        self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn set_parametric_preamp(&mut self, db: f32, cx: &mut Context<Self>) {
+        self.config.eq.parametric_preamp_db = db.clamp(-24.0, 12.0);
+        self.config.eq.active_parametric_profile = None;
+        self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn add_parametric_band(&mut self, cx: &mut Context<Self>) {
+        self.config.eq.enabled = true;
+        self.config.eq.mode = EqMode::Parametric;
+        self.config.eq.parametric_bands.push(ParametricBand {
+            enabled: true,
+            filter_type: ParametricFilterType::Peaking,
+            freq_hz: 1000.0,
+            gain_db: 0.0,
+            q: 1.41,
+        });
+        self.config.eq.active_parametric_profile = None;
+        self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn remove_parametric_band(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.config.eq.parametric_bands.len() {
+            self.config.eq.parametric_bands.remove(idx);
+            self.config.eq.active_parametric_profile = None;
+            self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+            let _ = self.config.save(&self.paths.config_file);
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_parametric_band(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(band) = self.config.eq.parametric_bands.get_mut(idx) {
+            band.enabled = !band.enabled;
+            self.config.eq.active_parametric_profile = None;
+            self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+            let _ = self.config.save(&self.paths.config_file);
+            cx.notify();
+        }
+    }
+
+    pub fn cycle_parametric_band_type(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(band) = self.config.eq.parametric_bands.get_mut(idx) {
+            band.filter_type = band.filter_type.cycle();
+            if !band.filter_type.uses_gain() {
+                band.gain_db = 0.0;
+            }
+            self.config.eq.active_parametric_profile = None;
+            self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+            let _ = self.config.save(&self.paths.config_file);
+            cx.notify();
+        }
+    }
+
+    pub fn nudge_parametric_band_freq(&mut self, idx: usize, factor: f32, cx: &mut Context<Self>) {
+        if let Some(band) = self.config.eq.parametric_bands.get_mut(idx) {
+            band.freq_hz = (band.freq_hz * factor).round().clamp(20.0, 20_000.0);
+            self.config.eq.active_parametric_profile = None;
+            self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+            let _ = self.config.save(&self.paths.config_file);
+            cx.notify();
+        }
+    }
+
+    pub fn nudge_parametric_band_gain(
+        &mut self,
+        idx: usize,
+        delta_db: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(band) = self.config.eq.parametric_bands.get_mut(idx)
+            && band.filter_type.uses_gain()
+        {
+            band.gain_db = ((band.gain_db + delta_db) * 2.0).round() * 0.5;
+            band.gain_db = band.gain_db.clamp(-24.0, 24.0);
+            self.config.eq.active_parametric_profile = None;
+            self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+            let _ = self.config.save(&self.paths.config_file);
+            cx.notify();
+        }
+    }
+
+    pub fn nudge_parametric_band_q(&mut self, idx: usize, delta_q: f32, cx: &mut Context<Self>) {
+        if let Some(band) = self.config.eq.parametric_bands.get_mut(idx) {
+            band.q = (((band.q + delta_q) * 10.0).round() / 10.0).clamp(0.1, 20.0);
+            self.config.eq.active_parametric_profile = None;
+            self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+            let _ = self.config.save(&self.paths.config_file);
+            cx.notify();
+        }
+    }
+
+    pub fn reset_parametric_eq(&mut self, cx: &mut Context<Self>) {
+        self.config.eq.parametric_preamp_db = 0.0;
+        self.config.eq.parametric_bands.clear();
+        self.config.eq.active_parametric_profile = None;
+        self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn apply_parametric_profile(
+        &mut self,
+        profile: &ParametricProfile,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.eq.enabled = true;
+        self.config.eq.mode = EqMode::Parametric;
+        self.config.eq.parametric_preamp_db = profile.preamp_db.clamp(-24.0, 12.0);
+        self.config.eq.parametric_bands = profile.bands.clone();
+        self.config.eq.active_parametric_profile = Some(profile.name.clone());
+        self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn save_parametric_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.eq_preset_input.read(cx).text().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        self.config
+            .eq
+            .parametric_profiles
+            .retain(|p| !p.name.eq_ignore_ascii_case(&name));
+        self.config.eq.parametric_profiles.push(ParametricProfile {
+            name: name.clone(),
+            preamp_db: self.config.eq.parametric_preamp_db,
+            bands: self.config.eq.parametric_bands.clone(),
+        });
+        self.config.eq.active_parametric_profile = Some(name);
+        self.eq_preset_input
+            .update(cx, |input, cx| input.clear(window, cx));
+        self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn delete_parametric_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.config
+            .eq
+            .parametric_profiles
+            .retain(|p| !p.name.eq_ignore_ascii_case(name));
+        if self
+            .config
+            .eq
+            .active_parametric_profile
+            .as_deref()
+            .is_some_and(|a| a.eq_ignore_ascii_case(name))
+        {
+            self.config.eq.active_parametric_profile = None;
+        }
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn import_parametric_eq_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { pick_eq_import_file() })
+                .await;
+            if let Some(path) = picked {
+                let _ = this.update(cx, |s, cx| s.import_parametric_eq_path(&path, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn import_parametric_eq_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let raw = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) => {
+                self.audio_status_notice = Some(format!("EQ import failed: {err}"));
+                cx.notify();
+                return;
+            }
+        };
+        let (preamp_db, bands) = match parse_equalizer_apo_txt(&raw) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                self.audio_status_notice = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Imported")
+            .to_string();
+
+        self.config
+            .eq
+            .parametric_profiles
+            .retain(|p| !p.name.eq_ignore_ascii_case(&name));
+        self.config.eq.parametric_profiles.push(ParametricProfile {
+            name: name.clone(),
+            preamp_db,
+            bands: bands.clone(),
+        });
+        self.config.eq.enabled = true;
+        self.config.eq.mode = EqMode::Parametric;
+        self.config.eq.parametric_preamp_db = preamp_db;
+        self.config.eq.parametric_bands = bands;
+        self.config.eq.active_parametric_profile = Some(name.clone());
+        self.audio_status_notice = Some(format!(
+            "Imported '{}' ({} bands)",
+            name,
+            self.config.eq.parametric_bands.len()
+        ));
+        self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn export_parametric_eq_dialog(&mut self, cx: &mut Context<Self>) {
+        let default_name = self
+            .config
+            .eq
+            .active_parametric_profile
+            .clone()
+            .unwrap_or_else(|| "orien-parametric-eq".to_string());
+        let content = format_equalizer_apo_txt(
+            self.config.eq.parametric_preamp_db,
+            &self.config.eq.parametric_bands,
+        );
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { pick_eq_export_file(&default_name) })
+                .await;
+            if let Some(path) = picked {
+                let res = std::fs::write(&path, content);
+                let _ = this.update(cx, |s, cx| {
+                    s.audio_status_notice = Some(match res {
+                        Ok(()) => format!("Exported EQ to {}", path.display()),
+                        Err(e) => format!("EQ export failed: {e}"),
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn set_dsp_bypass_all(&mut self, bypass: bool, cx: &mut Context<Self>) {
+        self.config.dsp.bypass_all = bypass;
+        self.audio
+            .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn set_bs2b_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.config.dsp.bs2b.enabled = enabled;
+        self.audio
+            .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn set_bs2b_preset(&mut self, preset: Bs2bPreset, cx: &mut Context<Self>) {
+        self.config.dsp.bs2b.enabled = true;
+        self.config.dsp.bs2b.preset = preset;
+        if let Some((hz, db)) = preset.params() {
+            self.config.dsp.bs2b.cutoff_hz = hz;
+            self.config.dsp.bs2b.feed_db = db;
+        }
+        self.audio
+            .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn set_bs2b_cutoff_hz(&mut self, cutoff_hz: u32, cx: &mut Context<Self>) {
+        self.config.dsp.bs2b.enabled = true;
+        self.config.dsp.bs2b.preset = Bs2bPreset::Custom;
+        self.config.dsp.bs2b.cutoff_hz = cutoff_hz.clamp(300, 2_000);
+        self.audio
+            .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn set_bs2b_feed_db(&mut self, feed_db: f32, cx: &mut Context<Self>) {
+        self.config.dsp.bs2b.enabled = true;
+        self.config.dsp.bs2b.preset = Bs2bPreset::Custom;
+        self.config.dsp.bs2b.feed_db = feed_db.clamp(1.0, 15.0);
+        self.audio
+            .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn set_mono_downmix(&mut self, mono: bool, cx: &mut Context<Self>) {
+        self.config.dsp.mono_downmix = mono;
+        self.audio
+            .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn set_stereo_balance(&mut self, balance: f32, cx: &mut Context<Self>) {
+        let clamped = balance.clamp(-1.0, 1.0);
+        self.config.dsp.balance = if clamped.abs() < 0.025 { 0.0 } else { clamped };
+        self.audio
+            .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
     pub fn set_output_mode(&mut self, mode: OutputMode, cx: &mut Context<Self>) {
         self.config.output_mode = mode;
         self.audio.send(AudioCommand::SetOutputMode(mode));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn set_dither_mode(&mut self, mode: DitherMode, cx: &mut Context<Self>) {
+        self.config.dither_mode = mode;
+        self.audio.send(AudioCommand::SetDitherMode(mode));
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn set_buffer_profile(&mut self, profile: BufferProfile, cx: &mut Context<Self>) {
+        self.config.buffer_profile = profile;
+        self.audio.send(AudioCommand::SetBufferProfile(profile));
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -2537,16 +3014,47 @@ impl AppState {
                         let _ = state.audio.drain_audio_tap(&mut state.tap_scratch);
                     }
 
+                    let now = Instant::now();
+                    let dt_ms = now
+                        .saturating_duration_since(state.last_scrobble_tick)
+                        .as_millis() as u64;
+                    state.last_scrobble_tick = now;
+
                     let rt_state = state.audio.telemetry().playback_state();
                     if rt_state != state.playback_state {
                         state.playback_state = rt_state;
                         state.sync_tray_state();
+                        if rt_state == PlaybackState::Playing {
+                            state.sync_discord_presence(cx);
+                        } else {
+                            state.discord_rpc.clear();
+                        }
                         dirty = true;
                     }
                     if state.playback_state == PlaybackState::Playing {
                         let pos = state.audio.telemetry().position_ms();
                         if pos != state.position_ms {
                             state.position_ms = pos;
+                            dirty = true;
+                        }
+                        if let Some(listened_at) = state.scrobble_tracker.tick_playing(dt_ms)
+                            && let Some(track) = state.active_track.clone()
+                        {
+                            state.enqueue_track_scrobble(&track, listened_at, cx);
+                        }
+                    }
+
+                    if state.pending_scrobbles > 0
+                        && now.saturating_duration_since(state.last_scrobble_flush)
+                            >= Duration::from_secs(60)
+                    {
+                        state.last_scrobble_flush = now;
+                        state.flush_scrobble_queue(cx);
+                    }
+
+                    while let Ok(rpc_status) = state.discord_status_rx.try_recv() {
+                        if state.discord_status != rpc_status {
+                            state.discord_status = rpc_status;
                             dirty = true;
                         }
                     }
@@ -2565,7 +3073,11 @@ impl AppState {
                     while let Some(ev) = state.audio.try_recv_event() {
                         match ev {
                             EngineEvent::TrackStarted(id) => {
-                                if state.active_track.as_ref().map(|t| t.id) != Some(id) {
+                                let matches_queue = state.queue.current() == Some(id)
+                                    || state.queue.peek_next() == Some(id);
+                                if matches_queue
+                                    && state.active_track.as_ref().map(|t| t.id) != Some(id)
+                                {
                                     state.ab_loop = None;
                                     if state.queue.peek_next() == Some(id) {
                                         state.queue.advance();
@@ -2578,6 +3090,7 @@ impl AppState {
                                         state.load_or_compute_waveform(&t, cx);
                                         state.load_lyrics_for_track(&t, cx);
                                         state.load_cover_hues(&t, cx);
+                                        state.on_track_playing_started(&t, cx);
                                         if t.id.0 > 0
                                             && let Ok(db) = state.library.write()
                                         {
@@ -2598,6 +3111,8 @@ impl AppState {
                                     state.audio.telemetry().set_fade_scale(1.0);
                                 }
                                 state.os_media.update_playback(PlaybackState::Stopped, 0);
+                                state.scrobble_tracker.reset();
+                                state.discord_rpc.clear();
                                 state.sync_tray_state();
                                 dirty = true;
                             }
@@ -2610,6 +3125,7 @@ impl AppState {
                                 paused,
                             } => {
                                 state.audio_status_notice = Some(if paused {
+                                    state.discord_rpc.clear();
                                     format!("Switched to {device_name} (paused)")
                                 } else {
                                     format!("Switched to {device_name}")
@@ -2646,6 +3162,25 @@ impl AppState {
                                 dirty = true;
                             }
                         }
+                    }
+
+                    while let Ok(cmd) = state.taskbar_rx.try_recv() {
+                        match cmd {
+                            TaskbarCommand::Prev => state.prev_track(cx),
+                            TaskbarCommand::PlayPause => state.toggle_play_pause(cx),
+                            TaskbarCommand::Next => state.next_track(cx),
+                        }
+                    }
+
+                    let dur_ms = state
+                        .active_track
+                        .as_ref()
+                        .map(|t| t.duration_ms)
+                        .unwrap_or(0);
+                    let tb_state = state.playback_state;
+                    let tb_pos = state.position_ms;
+                    if let Some(ref mut taskbar) = state.taskbar {
+                        taskbar.update_playback(tb_state, tb_pos, dur_ms);
                     }
 
                     while let Ok(cmd) = state.os_cmd_rx.try_recv() {
@@ -2752,6 +3287,115 @@ impl AppState {
         self._tick_task = Some(task);
     }
 
+    pub fn set_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        if self.settings_tab != tab {
+            self.settings_tab = tab;
+            self.recording_hotkey = None;
+            cx.notify();
+        }
+    }
+
+    pub fn set_taskbar_controls_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.config.enable_taskbar_controls = enabled;
+        let dur_ms = self
+            .active_track
+            .as_ref()
+            .map(|t| t.duration_ms)
+            .unwrap_or(0);
+        if let Some(ref mut taskbar) = self.taskbar {
+            taskbar.set_enabled(enabled, self.playback_state, self.position_ms, dur_ms);
+        }
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn set_album_sort(&mut self, sort: AlbumSort, cx: &mut Context<Self>) {
+        self.config.album_sort = sort;
+        let _ = self.config.save(&self.paths.config_file);
+        self.reload_library_async(cx);
+    }
+
+    pub fn set_artist_sort(&mut self, sort: ArtistSort, cx: &mut Context<Self>) {
+        self.config.artist_sort = sort;
+        let _ = self.config.save(&self.paths.config_file);
+        self.reload_library_async(cx);
+    }
+
+    pub fn route_supports_quick_filter(&self) -> bool {
+        matches!(
+            self.route,
+            Route::Tracks
+                | Route::Albums
+                | Route::Artists
+                | Route::Favorites
+                | Route::RecentlyPlayed
+        )
+    }
+
+    pub fn set_view_filter(&mut self, query: &str, cx: &mut Context<Self>) {
+        if self.view_filter_query != query {
+            self.view_filter_query = query.to_string();
+            cx.notify();
+        }
+    }
+
+    pub fn clear_view_filter(&mut self, cx: &mut Context<Self>) {
+        self.view_filter_query.clear();
+        self.view_filter_input
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        cx.notify();
+    }
+
+    pub fn filtered_tracks(&self, source: &Arc<Vec<Track>>) -> Arc<Vec<Track>> {
+        let q = self.view_filter_query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Arc::clone(source);
+        }
+        let filtered = source
+            .iter()
+            .filter(|t| {
+                t.title.to_ascii_lowercase().contains(&q)
+                    || t.artist.to_ascii_lowercase().contains(&q)
+                    || t.album.to_ascii_lowercase().contains(&q)
+                    || t.codec.to_ascii_lowercase().contains(&q)
+            })
+            .cloned()
+            .collect();
+        Arc::new(filtered)
+    }
+
+    pub fn filtered_albums(&self) -> Arc<Vec<Album>> {
+        let q = self.view_filter_query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Arc::clone(&self.albums);
+        }
+        let filtered = self
+            .albums
+            .iter()
+            .filter(|a| {
+                a.title.to_ascii_lowercase().contains(&q)
+                    || a.album_artist.to_ascii_lowercase().contains(&q)
+                    || a.year.is_some_and(|y| y.to_string().contains(&q))
+            })
+            .cloned()
+            .collect();
+        Arc::new(filtered)
+    }
+
+    pub fn filtered_artists(&self) -> Arc<Vec<Artist>> {
+        let q = self.view_filter_query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Arc::clone(&self.artists);
+        }
+        let filtered = self
+            .artists
+            .iter()
+            .filter(|a| a.name.to_ascii_lowercase().contains(&q))
+            .cloned()
+            .collect();
+        Arc::new(filtered)
+    }
+
     pub fn toggle_global_hotkeys(&mut self, cx: &mut Context<Self>) {
         self.config.hotkeys.enabled = !self.config.hotkeys.enabled;
         self.hotkey_bridge.apply(self.config.hotkeys.clone());
@@ -2821,6 +3465,390 @@ impl AppState {
                 }
             }
         }
+        cx.notify();
+    }
+
+    fn on_track_playing_started(&mut self, track: &Track, cx: &mut Context<Self>) {
+        let now = unix_now_secs();
+        self.scrobble_tracker
+            .start_track(track.id, track.duration_ms, now);
+        self.last_scrobble_tick = Instant::now();
+        self.submit_now_playing(track, cx);
+        self.sync_discord_presence(cx);
+    }
+
+    fn submit_now_playing(&self, track: &Track, cx: &mut Context<Self>) {
+        let lb = self.config.scrobble.listenbrainz.clone();
+        let lfm = self.config.scrobble.lastfm.clone();
+        if (!lb.enabled || lb.token.trim().is_empty())
+            && (!lfm.enabled || lfm.session_key.trim().is_empty())
+        {
+            return;
+        }
+        let artist = track.artist.clone();
+        let title = track.title.clone();
+        let album = track.album.clone();
+        let dur_secs = track.duration_ms / 1_000;
+        cx.background_executor()
+            .spawn(async move {
+                if lb.enabled && !lb.token.trim().is_empty() {
+                    let _ = submit_listenbrainz_now_playing(
+                        &lb.api_url,
+                        &lb.token,
+                        &artist,
+                        &title,
+                        &album,
+                        dur_secs,
+                    );
+                }
+                if lfm.enabled && !lfm.session_key.trim().is_empty() {
+                    let _ = submit_lastfm_now_playing(
+                        &lfm.api_key,
+                        &lfm.api_secret,
+                        &lfm.session_key,
+                        &artist,
+                        &title,
+                        &album,
+                        dur_secs,
+                    );
+                }
+            })
+            .detach();
+    }
+
+    fn enqueue_track_scrobble(&mut self, track: &Track, listened_at: i64, cx: &mut Context<Self>) {
+        let lb_ready = self.config.scrobble.listenbrainz.enabled
+            && !self.config.scrobble.listenbrainz.token.trim().is_empty();
+        let lfm_ready = self.config.scrobble.lastfm.enabled
+            && !self.config.scrobble.lastfm.session_key.trim().is_empty();
+        if !lb_ready && !lfm_ready {
+            return;
+        }
+        let dur_secs = track.duration_ms / 1_000;
+        if let Ok(db) = self.library.write() {
+            if lb_ready {
+                let _ = db.enqueue_scrobble(
+                    ScrobbleProvider::ListenBrainz,
+                    &track.artist,
+                    &track.title,
+                    &track.album,
+                    dur_secs,
+                    listened_at,
+                );
+            }
+            if lfm_ready {
+                let _ = db.enqueue_scrobble(
+                    ScrobbleProvider::LastFm,
+                    &track.artist,
+                    &track.title,
+                    &track.album,
+                    dur_secs,
+                    listened_at,
+                );
+            }
+            self.pending_scrobbles = db.pending_scrobble_count().unwrap_or(0);
+        }
+        self.flush_scrobble_queue(cx);
+        cx.notify();
+    }
+
+    pub fn flush_scrobble_queue(&mut self, cx: &mut Context<Self>) {
+        let lb = self.config.scrobble.listenbrainz.clone();
+        let lfm = self.config.scrobble.lastfm.clone();
+        let lib = self.library.clone();
+        self.last_scrobble_flush = Instant::now();
+
+        cx.spawn(async move |this, cx| {
+            let remaining = cx
+                .background_executor()
+                .spawn(async move {
+                    let pending = lib
+                        .read(|db| db.list_pending_scrobbles(50))
+                        .unwrap_or_default();
+                    for item in pending {
+                        let res = match item.provider {
+                            ScrobbleProvider::ListenBrainz => {
+                                if !lb.enabled || lb.token.trim().is_empty() {
+                                    continue;
+                                }
+                                submit_listenbrainz_scrobble(
+                                    &lb.api_url,
+                                    &lb.token,
+                                    &item.artist,
+                                    &item.title,
+                                    &item.album,
+                                    item.duration_secs,
+                                    item.listened_at,
+                                )
+                            }
+                            ScrobbleProvider::LastFm => {
+                                if !lfm.enabled || lfm.session_key.trim().is_empty() {
+                                    continue;
+                                }
+                                submit_lastfm_scrobble(
+                                    &lfm.api_key,
+                                    &lfm.api_secret,
+                                    &lfm.session_key,
+                                    &item.artist,
+                                    &item.title,
+                                    &item.album,
+                                    item.duration_secs,
+                                    item.listened_at,
+                                )
+                            }
+                        };
+                        if let Ok(db) = lib.write() {
+                            match res {
+                                Ok(()) => {
+                                    let _ = db.delete_scrobble(item.id);
+                                }
+                                Err(err) => {
+                                    let _ = db.record_scrobble_failure(item.id, &err);
+                                }
+                            }
+                        }
+                    }
+                    lib.read(|db| db.pending_scrobble_count()).unwrap_or(0)
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.pending_scrobbles = remaining;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn sync_discord_presence(&self, cx: &mut Context<Self>) {
+        if !self.config.discord_rpc.enabled || self.playback_state != PlaybackState::Playing {
+            self.discord_rpc.clear();
+            return;
+        }
+        let Some(track) = self.active_track.clone() else {
+            self.discord_rpc.clear();
+            return;
+        };
+        let pos_ms = self.position_ms;
+        let fetch_art = self.config.discord_rpc.fetch_online_artwork;
+        let lib = self.library.clone();
+        let track_id = track.id;
+
+        if !fetch_art {
+            self.discord_rpc.set_activity(DiscordActivity {
+                title: track.title,
+                artist: track.artist,
+                album: track.album,
+                position_ms: pos_ms,
+                duration_ms: track.duration_ms,
+                art_url: None,
+            });
+            return;
+        }
+
+        let artist_q = track.artist.clone();
+        let album_q = track.album.clone();
+        cx.spawn(async move |this, cx| {
+            let art_url = cx
+                .background_executor()
+                .spawn(async move {
+                    let key = format!(
+                        "{}||{}",
+                        artist_q.trim().to_ascii_lowercase(),
+                        album_q.trim().to_ascii_lowercase()
+                    );
+                    if let Ok(Some(cached)) = lib.read(|db| db.get_remote_art_url(&key)) {
+                        return cached;
+                    }
+                    let fetched = lookup_itunes_artwork_url(&artist_q, &album_q);
+                    if let Ok(db) = lib.write() {
+                        let _ = db.set_remote_art_url(&key, fetched.as_deref());
+                    }
+                    fetched
+                })
+                .await;
+
+            let _ = this.update(cx, |s, _| {
+                if s.config.discord_rpc.enabled
+                    && s.playback_state == PlaybackState::Playing
+                    && s.active_track.as_ref().map(|t| t.id) == Some(track_id)
+                {
+                    s.discord_rpc.set_activity(DiscordActivity {
+                        title: track.title.clone(),
+                        artist: track.artist.clone(),
+                        album: track.album.clone(),
+                        position_ms: s.position_ms,
+                        duration_ms: track.duration_ms,
+                        art_url,
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_listenbrainz(&mut self, cx: &mut Context<Self>) {
+        self.config.scrobble.listenbrainz.enabled = !self.config.scrobble.listenbrainz.enabled;
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn save_and_verify_listenbrainz(&mut self, cx: &mut Context<Self>) {
+        let api_url = self.lb_url_input.read(cx).text().trim().to_string();
+        let token = self.lb_token_input.read(cx).text().trim().to_string();
+        let url_to_save = if api_url.is_empty() {
+            "https://api.listenbrainz.org".to_string()
+        } else {
+            api_url
+        };
+        self.config.scrobble.listenbrainz.api_url = url_to_save.clone();
+        self.config.scrobble.listenbrainz.token = token.clone();
+        let _ = self.config.save(&self.paths.config_file);
+        self.scrobble_notice = Some("Verifying ListenBrainz token...".to_string());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { validate_listenbrainz_token(&url_to_save, &token) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(user) => {
+                        s.config.scrobble.listenbrainz.enabled = true;
+                        let _ = s.config.save(&s.paths.config_file);
+                        s.scrobble_notice = Some(format!("ListenBrainz connected as {user}."));
+                    }
+                    Err(err) => {
+                        s.scrobble_notice = Some(format!("ListenBrainz error: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_lastfm(&mut self, cx: &mut Context<Self>) {
+        self.config.scrobble.lastfm.enabled = !self.config.scrobble.lastfm.enabled;
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn begin_lastfm_auth(&mut self, cx: &mut Context<Self>) {
+        let key = self.lfm_key_input.read(cx).text().trim().to_string();
+        let secret = self.lfm_secret_input.read(cx).text().trim().to_string();
+        self.config.scrobble.lastfm.api_key = key.clone();
+        self.config.scrobble.lastfm.api_secret = secret.clone();
+        let _ = self.config.save(&self.paths.config_file);
+        self.scrobble_notice = Some("Requesting Last.fm auth token...".to_string());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let (tok, url) = lastfm_get_token(&key, &secret)?;
+                    open_url_in_browser(&url)?;
+                    Ok::<String, String>(tok)
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(tok) => {
+                        s.lastfm_pending_token = Some(tok);
+                        s.scrobble_notice = Some(
+                            "Approve Orien in your browser, then click Complete Auth.".to_string(),
+                        );
+                    }
+                    Err(err) => {
+                        s.scrobble_notice = Some(format!("Last.fm auth failed: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn complete_lastfm_auth(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.lastfm_pending_token.clone() else {
+            self.scrobble_notice = Some("Click Connect Last.fm first.".to_string());
+            cx.notify();
+            return;
+        };
+        let key = self.config.scrobble.lastfm.api_key.clone();
+        let secret = self.config.scrobble.lastfm.api_secret.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { lastfm_get_session(&key, &secret, &token) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok((sk, username)) => {
+                        s.config.scrobble.lastfm.session_key = sk;
+                        s.config.scrobble.lastfm.username = username.clone();
+                        s.config.scrobble.lastfm.enabled = true;
+                        s.lastfm_pending_token = None;
+                        let _ = s.config.save(&s.paths.config_file);
+                        s.scrobble_notice = Some(format!("Last.fm connected as {username}."));
+                    }
+                    Err(err) => {
+                        s.scrobble_notice = Some(format!("Last.fm session error: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn disconnect_lastfm(&mut self, cx: &mut Context<Self>) {
+        self.config.scrobble.lastfm.session_key.clear();
+        self.config.scrobble.lastfm.username.clear();
+        self.config.scrobble.lastfm.enabled = false;
+        self.lastfm_pending_token = None;
+        let _ = self.config.save(&self.paths.config_file);
+        self.scrobble_notice = Some("Disconnected from Last.fm.".to_string());
+        cx.notify();
+    }
+
+    pub fn toggle_discord_rpc(&mut self, cx: &mut Context<Self>) {
+        self.config.discord_rpc.enabled = !self.config.discord_rpc.enabled;
+        self.config.discord_rpc.client_id = self
+            .discord_client_id_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        self.discord_rpc
+            .update_config(self.config.discord_rpc.clone());
+        let _ = self.config.save(&self.paths.config_file);
+        self.sync_discord_presence(cx);
+        cx.notify();
+    }
+
+    pub fn toggle_discord_artwork(&mut self, cx: &mut Context<Self>) {
+        self.config.discord_rpc.fetch_online_artwork =
+            !self.config.discord_rpc.fetch_online_artwork;
+        self.discord_rpc
+            .update_config(self.config.discord_rpc.clone());
+        let _ = self.config.save(&self.paths.config_file);
+        self.sync_discord_presence(cx);
+        cx.notify();
+    }
+
+    pub fn save_discord_client_id(&mut self, cx: &mut Context<Self>) {
+        self.config.discord_rpc.client_id = self
+            .discord_client_id_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        self.discord_rpc
+            .update_config(self.config.discord_rpc.clone());
+        let _ = self.config.save(&self.paths.config_file);
+        self.sync_discord_presence(cx);
         cx.notify();
     }
 }

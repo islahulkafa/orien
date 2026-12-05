@@ -40,10 +40,27 @@ impl OrienShell {
                 input,
                 orien_ui::TextInput::new(cx, "Search tracks, albums, artists..."),
             );
-            *input = owned.on_change(move |q, _, cx| {
+            let mut updated = owned.on_change(move |q, _, cx| {
                 let q = q.to_string();
                 state_for_palette.update(cx, |s, cx| s.update_palette_search(&q, cx));
             });
+            updated.set_leading_icon(Some(orien_ui::Icon::Search));
+            *input = updated;
+        });
+
+        let view_filter_input = state.read(cx).view_filter_input.clone();
+        let state_for_filter = state.clone();
+        view_filter_input.update(cx, |input, cx| {
+            let owned = std::mem::replace(
+                input,
+                orien_ui::TextInput::new(cx, "Filter view (Ctrl+F)..."),
+            );
+            let mut updated = owned.on_change(move |q, _, cx| {
+                let q = q.to_string();
+                state_for_filter.update(cx, |s, cx| s.set_view_filter(&q, cx));
+            });
+            updated.set_leading_icon(Some(orien_ui::Icon::Search));
+            *input = updated;
         });
 
         let state_bounds = state.clone();
@@ -231,9 +248,27 @@ impl OrienShell {
             return;
         }
 
-        if (mods.control || mods.platform) && (key == "k" || key == "f") {
+        if (mods.control || mods.platform) && key == "k" {
             self.state
                 .update(cx, |s, cx| s.open_command_palette(window, cx));
+            return;
+        }
+
+        if (mods.control || mods.platform) && key == "f" {
+            let supports_filter = self.state.read(cx).route_supports_quick_filter();
+            if supports_filter {
+                let fh = self
+                    .state
+                    .read(cx)
+                    .view_filter_input
+                    .read(cx)
+                    .focus_handle
+                    .clone();
+                fh.focus(window, cx);
+            } else {
+                self.state
+                    .update(cx, |s, cx| s.open_command_palette(window, cx));
+            }
             return;
         }
 
@@ -276,6 +311,8 @@ impl OrienShell {
                     s.show_sleep_popover = false;
                 } else if s.show_signal_popover {
                     s.show_signal_popover = false;
+                } else if !s.view_filter_query.is_empty() && s.route_supports_quick_filter() {
+                    s.clear_view_filter(cx);
                 } else if s.is_fullscreen {
                     s.is_fullscreen = false;
                     window.defer(cx, |win, _| win.toggle_fullscreen());

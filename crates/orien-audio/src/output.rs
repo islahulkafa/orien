@@ -1,9 +1,10 @@
 use crate::AudioError;
+use crate::dither::TpdfDitherer;
 use crate::dsp::VolumeRamp;
 use crate::ring::{AtomicTelemetry, TrackBoundary};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
-use orien_core::{AudioDeviceInfo, OutputMode, PlaybackState};
+use orien_core::{AudioDeviceInfo, BufferProfile, DitherMode, OutputMode, PlaybackState};
 use rtrb::{Consumer, Producer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +22,7 @@ pub struct OutputStreamHandle {
     pub channels: u16,
     pub is_exclusive: bool,
     pub bit_depth: Option<u16>,
+    pub buffer_ms: Option<f32>,
     pub fallback_reason: Option<String>,
 }
 
@@ -59,6 +61,7 @@ pub fn list_output_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
 pub fn open_output_stream(
     preferred_device: Option<&str>,
     mode: OutputMode,
+    buffer_profile: BufferProfile,
     target_sample_rate: Option<u32>,
     target_channels: Option<u16>,
     mut pcm_rx: Consumer<f32>,
@@ -76,6 +79,7 @@ pub fn open_output_stream(
             preferred_device,
             target_sample_rate.unwrap_or(44_100),
             target_channels.unwrap_or(2),
+            buffer_profile,
             pcm_rx,
             boundary_rx,
             tap_tx,
@@ -83,7 +87,7 @@ pub fn open_output_stream(
             ring_capacity_samples,
             Arc::clone(&stream_broken),
         ) {
-            Ok((handle, device_name, sample_rate, channels, bit_depth)) => {
+            Ok((handle, device_name, sample_rate, channels, bit_depth, buffer_ms)) => {
                 return Ok(OutputStreamHandle {
                     _backend: StreamBackend::WasapiExclusive(handle),
                     device_name,
@@ -91,6 +95,7 @@ pub fn open_output_stream(
                     channels,
                     is_exclusive: true,
                     bit_depth: Some(bit_depth),
+                    buffer_ms: Some(buffer_ms),
                     fallback_reason: None,
                 });
             }
@@ -106,7 +111,7 @@ pub fn open_output_stream(
     }
 
     #[cfg(not(target_os = "windows"))]
-    let _ = (mode, target_sample_rate, target_channels);
+    let _ = (mode, buffer_profile, target_sample_rate, target_channels);
 
     let host = cpal::default_host();
     let device = if let Some(target) = preferred_device {
@@ -167,25 +172,29 @@ pub fn open_output_stream(
             err_fn,
             None,
         ),
-        SampleFormat::I16 => device.build_output_stream(
-            config,
-            move |data: &mut [i16], _| {
-                fill_i16_buffer(
-                    data,
-                    channels as usize,
-                    &mut pcm_rx,
-                    &mut boundary_rx,
-                    &mut tap_tx,
-                    &mut pending_boundary,
-                    &mut consumed_stream_frames,
-                    &telemetry,
-                    &mut ramp,
-                    ring_capacity_samples,
-                );
-            },
-            err_fn,
-            None,
-        ),
+        SampleFormat::I16 => {
+            let mut dither = TpdfDitherer::default();
+            device.build_output_stream(
+                config,
+                move |data: &mut [i16], _| {
+                    fill_i16_buffer(
+                        data,
+                        channels as usize,
+                        &mut pcm_rx,
+                        &mut boundary_rx,
+                        &mut tap_tx,
+                        &mut pending_boundary,
+                        &mut consumed_stream_frames,
+                        &telemetry,
+                        &mut ramp,
+                        &mut dither,
+                        ring_capacity_samples,
+                    );
+                },
+                err_fn,
+                None,
+            )
+        }
         other => {
             return Err(AudioError::Device(format!(
                 "unsupported sample format: {other:?}"
@@ -205,6 +214,7 @@ pub fn open_output_stream(
         channels,
         is_exclusive: false,
         bit_depth: None,
+        buffer_ms: None,
         fallback_reason,
     })
 }
@@ -300,6 +310,23 @@ fn flush_if_requested(
     }
 }
 
+fn resolve_dither_mode(telemetry: &AtomicTelemetry, target_vol: f32) -> DitherMode {
+    let effective = match telemetry.dither_mode() {
+        DitherMode::Off => DitherMode::Off,
+        DitherMode::Tpdf => DitherMode::Tpdf,
+        DitherMode::HighPassTpdf => DitherMode::HighPassTpdf,
+        DitherMode::Auto => {
+            if telemetry.signal_modified() || target_vol < 0.9999 {
+                DitherMode::Tpdf
+            } else {
+                DitherMode::Off
+            }
+        }
+    };
+    telemetry.set_dither_active(effective != DitherMode::Off);
+    effective
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fill_f32_buffer(
     data: &mut [f32],
@@ -328,6 +355,7 @@ pub(crate) fn fill_f32_buffer(
         0.0
     };
     ramp.set_target(target_vol);
+    telemetry.set_dither_active(false);
 
     if state != PlaybackState::Playing {
         data.fill(0.0);
@@ -373,6 +401,7 @@ pub(crate) fn fill_i16_buffer(
     consumed_stream_frames: &mut u64,
     telemetry: &AtomicTelemetry,
     ramp: &mut VolumeRamp,
+    dither: &mut TpdfDitherer,
     ring_capacity_samples: usize,
 ) {
     flush_if_requested(
@@ -392,10 +421,12 @@ pub(crate) fn fill_i16_buffer(
     ramp.set_target(target_vol);
 
     if state != PlaybackState::Playing {
+        telemetry.set_dither_active(false);
         data.fill(0);
         return;
     }
 
+    let dither_mode = resolve_dither_mode(telemetry, target_vol);
     let mut underrun = false;
     for chunk in data.chunks_mut(channels) {
         if let Some(frame) = next_frame_gain(
@@ -410,7 +441,7 @@ pub(crate) fn fill_i16_buffer(
         ) {
             for (i, sample) in chunk.iter_mut().enumerate() {
                 let s = if i < 8 { frame[i] } else { 0.0 };
-                *sample = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                *sample = dither.quantize_i16(s, i, dither_mode);
             }
         } else {
             chunk.fill(0);
@@ -438,6 +469,7 @@ pub(crate) fn fill_i32_buffer(
     consumed_stream_frames: &mut u64,
     telemetry: &AtomicTelemetry,
     ramp: &mut VolumeRamp,
+    dither: &mut TpdfDitherer,
     ring_capacity_samples: usize,
 ) {
     flush_if_requested(
@@ -457,12 +489,12 @@ pub(crate) fn fill_i32_buffer(
     ramp.set_target(target_vol);
 
     if state != PlaybackState::Playing {
+        telemetry.set_dither_active(false);
         data.fill(0);
         return;
     }
 
-    let shift = 32_u32.saturating_sub(valid_bits as u32);
-    let max_val = ((1_i64 << (valid_bits.saturating_sub(1).min(30))) - 1) as f32;
+    let dither_mode = resolve_dither_mode(telemetry, target_vol);
     let mut underrun = false;
 
     for chunk in data.chunks_mut(channels) {
@@ -478,8 +510,7 @@ pub(crate) fn fill_i32_buffer(
         ) {
             for (i, sample) in chunk.iter_mut().enumerate() {
                 let s = if i < 8 { frame[i] } else { 0.0 };
-                let scaled = (s.clamp(-1.0, 1.0) * max_val).round() as i32;
-                *sample = scaled << shift;
+                *sample = dither.quantize_i32_valid(s, valid_bits, i, dither_mode);
             }
         } else {
             chunk.fill(0);
@@ -506,6 +537,7 @@ pub(crate) fn fill_i24_packed_buffer(
     consumed_stream_frames: &mut u64,
     telemetry: &AtomicTelemetry,
     ramp: &mut VolumeRamp,
+    dither: &mut TpdfDitherer,
     ring_capacity_samples: usize,
 ) {
     flush_if_requested(
@@ -525,12 +557,13 @@ pub(crate) fn fill_i24_packed_buffer(
     ramp.set_target(target_vol);
 
     if state != PlaybackState::Playing {
+        telemetry.set_dither_active(false);
         data.fill(0);
         return;
     }
 
+    let dither_mode = resolve_dither_mode(telemetry, target_vol);
     let frame_bytes = channels * 3;
-    let max_val = 8_388_607.0_f32; // 2^23 - 1
     let mut underrun = false;
 
     for chunk in data.chunks_mut(frame_bytes) {
@@ -546,7 +579,7 @@ pub(crate) fn fill_i24_packed_buffer(
         ) {
             for (i, dst) in chunk.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                 let s = if i < 8 { frame[i] } else { 0.0 };
-                let q = (s.clamp(-1.0, 1.0) * max_val).round() as i32;
+                let q = dither.quantize_i24(s, i, dither_mode);
                 let bytes = q.to_le_bytes();
                 dst[0] = bytes[0];
                 dst[1] = bytes[1];

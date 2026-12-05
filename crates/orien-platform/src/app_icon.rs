@@ -1,11 +1,27 @@
-pub use crate::icon_data::{encode_ico_multi_size, render_orien_icon_rgba};
+pub use crate::icon_data::{
+    encode_ico_multi_size, render_orien_icon_rgba, render_orien_tray_icon_rgba,
+};
 
 #[cfg(target_os = "windows")]
 pub fn create_win32_hicon(size: u32) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+    hicon_from_rgba(&render_orien_icon_rgba(size), size)
+}
+
+#[cfg(target_os = "windows")]
+pub fn create_win32_tray_hicon(
+    size: u32,
+) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+    hicon_from_rgba(&render_orien_tray_icon_rgba(size), size)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn hicon_from_rgba(
+    rgba: &[u8],
+    size: u32,
+) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
     use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, LR_DEFAULTCOLOR};
 
-    let rgba = render_orien_icon_rgba(size);
-    let dib = crate::icon_data::encode_dib_frame(&rgba, size);
+    let dib = crate::icon_data::encode_dib_frame(rgba, size);
     unsafe {
         CreateIconFromResourceEx(
             &dib,

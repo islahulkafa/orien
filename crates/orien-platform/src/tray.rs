@@ -291,7 +291,7 @@ mod imp {
             );
             hwnd_out.store(hwnd.0 as isize, Ordering::Release);
 
-            let custom_icon = crate::app_icon::create_win32_hicon(16);
+            let custom_icon = crate::app_icon::create_win32_tray_hicon(32);
             let hicon = custom_icon
                 .or_else(|| LoadIconW(None, IDI_APPLICATION).ok())
                 .unwrap_or_default();

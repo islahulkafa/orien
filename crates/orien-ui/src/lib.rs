@@ -3,8 +3,8 @@ pub mod icons;
 pub mod theme;
 
 pub use components::{
-    Button, ContextMenu, IconButton, Slider, SpectrumBar, TextInput, Titlebar, ToggleSwitch,
-    VerticalSlider, WaveformBar, create_text_input,
+    Button, ContextMenu, EqCurveGraph, IconButton, Slider, SpectrumBar, TextInput, Titlebar,
+    ToggleSwitch, VerticalSlider, WaveformBar, create_text_input,
 };
 pub use icons::{Icon, OrienAssets};
 pub use theme::Theme;
