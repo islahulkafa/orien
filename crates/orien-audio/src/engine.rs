@@ -340,16 +340,18 @@ fn run_audio_thread(
         Ok((handle, pcm_tx, bnd_tx, cap))
     };
 
-    match open_device(
-        preferred_device.as_deref(),
-        output_mode,
-        buffer_profile,
-        None,
-        None,
-    ) {
-        Ok(opened) => output_opt = Some(opened),
-        Err(e) => {
-            let _ = event_tx.send(EngineEvent::Error(e.to_string()));
+    if output_mode == OutputMode::Shared {
+        match open_device(
+            preferred_device.as_deref(),
+            output_mode,
+            buffer_profile,
+            None,
+            None,
+        ) {
+            Ok(opened) => output_opt = Some(opened),
+            Err(e) => {
+                let _ = event_tx.send(EngineEvent::Error(e.to_string()));
+            }
         }
     }
 
@@ -467,9 +469,112 @@ fn run_audio_thread(
                     if telemetry.playback_state() == PlaybackState::Playing {
                         telemetry.set_playback_state(PlaybackState::Paused);
                     }
+                    if output_opt.as_ref().is_some_and(|o| o.0.is_exclusive) {
+                        output_opt = None;
+                        xfade_incoming = None;
+                        xfade_mixer.reset();
+                        pending_out.clear();
+                        pending_offset = 0;
+                        written_stream_frames = 0;
+                        telemetry.stream_frames.store(0, Ordering::Release);
+                        if let Some(ref cur) = current {
+                            update_signal_path(
+                                &signal_path,
+                                &telemetry,
+                                &cur.track,
+                                &cur.decoder,
+                                None,
+                                &rg_stage,
+                                &dsp_chain,
+                                &crossfade_config,
+                                resampler.is_some(),
+                                false,
+                                dither_mode,
+                                buffer_profile,
+                            );
+                        }
+                    }
                 }
                 AudioCommand::Resume => {
-                    if current.is_some() {
+                    if let Some(ref mut cur) = current {
+                        if output_opt.is_none() {
+                            let dec_sr = cur.decoder.info().sample_rate;
+                            let dec_ch = cur.decoder.info().channels;
+                            let pos_ms = telemetry.position_ms();
+                            match open_device(
+                                preferred_device.as_deref(),
+                                output_mode,
+                                buffer_profile,
+                                Some(dec_sr),
+                                Some(dec_ch),
+                            ) {
+                                Ok(mut opened) => {
+                                    let _ = cur.decoder.seek_ms(pos_ms);
+                                    cur.decoded_source_frames = (pos_ms * dec_sr as u64) / 1_000;
+                                    written_stream_frames = 0;
+                                    telemetry.stream_frames.store(0, Ordering::Release);
+                                    rg_stage.set_track_gain(
+                                        rg_mode,
+                                        rg_preamp,
+                                        cur.track.replay_gain_track_db,
+                                        cur.track.replay_gain_album_db,
+                                        cur.track.replay_gain_peak,
+                                    );
+                                    resampler = configure_resampler(
+                                        dec_sr,
+                                        opened.0.sample_rate,
+                                        opened.0.channels,
+                                    );
+                                    dsp_chain.configure(opened.0.sample_rate, opened.0.channels);
+                                    dsp_chain.reset();
+                                    let _ = opened.2.push(TrackBoundary {
+                                        track_id: cur.track.id,
+                                        sample_rate: opened.0.sample_rate,
+                                        start_frame_in_stream: 0,
+                                        start_position_ms: pos_ms,
+                                    });
+                                    telemetry.set_position_ms(pos_ms, opened.0.sample_rate);
+                                    update_signal_path(
+                                        &signal_path,
+                                        &telemetry,
+                                        &cur.track,
+                                        &cur.decoder,
+                                        Some(&opened.0),
+                                        &rg_stage,
+                                        &dsp_chain,
+                                        &crossfade_config,
+                                        resampler.is_some(),
+                                        false,
+                                        dither_mode,
+                                        buffer_profile,
+                                    );
+                                    output_opt = Some(opened);
+                                    if let Some((ref handle, ref mut pcm_tx, _, _)) = output_opt {
+                                        telemetry.set_playback_state(PlaybackState::Paused);
+                                        let added_src = prefill_ring_buffer(
+                                            &mut cur.decoder,
+                                            handle.channels as usize,
+                                            &mut rg_stage,
+                                            resampler.as_mut(),
+                                            &mut dsp_chain,
+                                            &telemetry,
+                                            pcm_tx,
+                                            &mut decode_buf,
+                                            &mut channel_buf,
+                                            &mut resampled_buf,
+                                            &mut pending_out,
+                                            &mut pending_offset,
+                                            &mut written_stream_frames,
+                                        );
+                                        cur.decoded_source_frames += added_src;
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = event_tx.send(EngineEvent::Error(e.to_string()));
+                                    continue;
+                                }
+                            }
+                        }
                         telemetry.set_playback_state(PlaybackState::Playing);
                     }
                 }
@@ -485,6 +590,11 @@ fn run_audio_thread(
                     telemetry.set_playback_state(PlaybackState::Stopped);
                     telemetry.played_frames.store(0, Ordering::Release);
                     telemetry.set_limiter_state(false, 0.0);
+                    if output_opt.as_ref().is_some_and(|o| o.0.is_exclusive) {
+                        output_opt = None;
+                        written_stream_frames = 0;
+                        telemetry.stream_frames.store(0, Ordering::Release);
+                    }
                 }
                 AudioCommand::SetVolume(v) => telemetry.set_volume(v),
                 AudioCommand::SetMuted(m) => telemetry.set_muted(m),
@@ -621,7 +731,10 @@ fn run_audio_thread(
                     }
                 }
                 AudioCommand::RefreshDevices => {
-                    if let Ok(devs) = list_output_devices() {
+                    let is_playing = telemetry.playback_state() == PlaybackState::Playing;
+                    if (output_mode == OutputMode::Shared || is_playing)
+                        && let Ok(devs) = list_output_devices()
+                    {
                         let should_switch = if let Some(ref pref) = preferred_device {
                             let pref_available = devs.iter().any(|d| d.name == *pref);
                             let on_pref = output_opt
@@ -638,7 +751,7 @@ fn run_audio_thread(
                         };
 
                         if should_switch {
-                            let was_playing = telemetry.playback_state() == PlaybackState::Playing;
+                            let was_playing = is_playing;
                             let pos_ms = telemetry.position_ms();
                             telemetry.set_playback_state(PlaybackState::Stopped);
                             output_opt = None;
@@ -646,6 +759,10 @@ fn run_audio_thread(
                             xfade_mixer.reset();
                             pending_out.clear();
                             pending_offset = 0;
+
+                            if output_mode == OutputMode::Exclusive && !was_playing {
+                                continue;
+                            }
 
                             let target_sr = current.as_ref().map(|c| c.decoder.info().sample_rate);
                             let target_ch = current.as_ref().map(|c| c.decoder.info().channels);
@@ -716,6 +833,10 @@ fn run_audio_thread(
                     xfade_mixer.reset();
                     pending_out.clear();
                     pending_offset = 0;
+
+                    if output_mode == OutputMode::Exclusive && !was_playing {
+                        continue;
+                    }
 
                     let target_sr = current.as_ref().map(|c| c.decoder.info().sample_rate);
                     let target_ch = current.as_ref().map(|c| c.decoder.info().channels);
@@ -923,62 +1044,21 @@ fn run_audio_thread(
                                 // Prime the ring buffer (and resampler) before switching to Playing
                                 // so the real-time callback does not underrun on the first frames.
                                 telemetry.set_playback_state(PlaybackState::Paused);
-                                let mut prefilled_frames = 0_usize;
-                                let mut prefill_decoded_frames = 0_u64;
-                                let target_prefill_frames = 4096_usize;
-                                while prefilled_frames < target_prefill_frames {
-                                    match dec.next_pcm_packet(&mut decode_buf) {
-                                        Ok(true) => {
-                                            let in_ch = dec.info().channels as usize;
-                                            prefill_decoded_frames +=
-                                                (decode_buf.len() / in_ch.max(1)) as u64;
-                                            remap_channels(
-                                                &decode_buf,
-                                                in_ch,
-                                                &mut channel_buf,
-                                                out_ch,
-                                            );
-                                            rg_stage.process(&mut channel_buf);
-                                            if let Some(ref mut r) = resampler {
-                                                resampled_buf.clear();
-                                                if r.process_interleaved(
-                                                    &channel_buf,
-                                                    &mut resampled_buf,
-                                                )
-                                                .is_err()
-                                                {
-                                                    break;
-                                                }
-                                                pending_out.extend_from_slice(&resampled_buf);
-                                            } else {
-                                                pending_out.extend_from_slice(&channel_buf);
-                                            }
-                                            if !pending_out.is_empty() {
-                                                dsp_chain.process(
-                                                    &mut pending_out,
-                                                    false,
-                                                    &telemetry,
-                                                );
-                                                let avail = pcm_tx.slots();
-                                                let to_write = avail.min(pending_out.len());
-                                                let aligned = (to_write / out_ch) * out_ch;
-                                                for &s in &pending_out[..aligned] {
-                                                    let _ = pcm_tx.push(s);
-                                                }
-                                                let pushed_frames = aligned / out_ch;
-                                                prefilled_frames += pushed_frames;
-                                                written_stream_frames += pushed_frames as u64;
-                                                if aligned < pending_out.len() {
-                                                    pending_offset = aligned;
-                                                    break;
-                                                }
-                                                pending_out.clear();
-                                                pending_offset = 0;
-                                            }
-                                        }
-                                        Ok(false) | Err(_) => break,
-                                    }
-                                }
+                                let prefill_decoded_frames = prefill_ring_buffer(
+                                    &mut dec,
+                                    out_ch,
+                                    &mut rg_stage,
+                                    resampler.as_mut(),
+                                    &mut dsp_chain,
+                                    &telemetry,
+                                    pcm_tx,
+                                    &mut decode_buf,
+                                    &mut channel_buf,
+                                    &mut resampled_buf,
+                                    &mut pending_out,
+                                    &mut pending_offset,
+                                    &mut written_stream_frames,
+                                );
                                 telemetry.set_playback_state(PlaybackState::Playing);
                                 let _ = event_tx.send(EngineEvent::TrackStarted(track.id));
                                 current = Some(ActiveStream {
@@ -1025,7 +1105,13 @@ fn run_audio_thread(
                             let dec_sr = dec.info().sample_rate;
                             let dec_ch = dec.info().channels;
 
-                            if output_opt.is_none()
+                            if output_mode == OutputMode::Exclusive {
+                                if output_opt.as_ref().is_some_and(|o| o.0.is_exclusive) {
+                                    output_opt = None;
+                                    written_stream_frames = 0;
+                                    telemetry.stream_frames.store(0, Ordering::Release);
+                                }
+                            } else if output_opt.is_none()
                                 && let Ok(opened) = open_device(
                                     preferred_device.as_deref(),
                                     output_mode,
@@ -1037,41 +1123,38 @@ fn run_audio_thread(
                                 output_opt = Some(opened);
                             }
 
-                            if let Some((ref handle, _, _, _)) = output_opt {
-                                rg_stage.set_track_gain(
-                                    rg_mode,
-                                    rg_preamp,
-                                    track.replay_gain_track_db,
-                                    track.replay_gain_album_db,
-                                    track.replay_gain_peak,
-                                );
-                                resampler = configure_resampler(
-                                    dec_sr,
-                                    handle.sample_rate,
-                                    handle.channels,
-                                );
-                                dsp_chain.configure(handle.sample_rate, handle.channels);
-                                telemetry
-                                    .current_track_id
-                                    .store(track.id.0 as u64, Ordering::Release);
-                                telemetry.set_position_ms(position_ms, handle.sample_rate);
-                                last_reported_track_id = track.id.0 as u64;
-                                update_signal_path(
-                                    &signal_path,
-                                    &telemetry,
-                                    &track,
-                                    &dec,
-                                    Some(handle),
-                                    &rg_stage,
-                                    &dsp_chain,
-                                    &crossfade_config,
-                                    resampler.is_some(),
-                                    false,
-                                    dither_mode,
-                                    buffer_profile,
-                                );
-                                telemetry.set_playback_state(PlaybackState::Paused);
-                            }
+                            let handle_ref = output_opt.as_ref().map(|o| &o.0);
+                            let out_sr = handle_ref.map(|h| h.sample_rate).unwrap_or(dec_sr);
+                            let out_ch = handle_ref.map(|h| h.channels).unwrap_or(dec_ch);
+                            rg_stage.set_track_gain(
+                                rg_mode,
+                                rg_preamp,
+                                track.replay_gain_track_db,
+                                track.replay_gain_album_db,
+                                track.replay_gain_peak,
+                            );
+                            resampler = configure_resampler(dec_sr, out_sr, out_ch);
+                            dsp_chain.configure(out_sr, out_ch);
+                            telemetry
+                                .current_track_id
+                                .store(track.id.0 as u64, Ordering::Release);
+                            telemetry.set_position_ms(position_ms, out_sr);
+                            last_reported_track_id = track.id.0 as u64;
+                            update_signal_path(
+                                &signal_path,
+                                &telemetry,
+                                &track,
+                                &dec,
+                                handle_ref,
+                                &rg_stage,
+                                &dsp_chain,
+                                &crossfade_config,
+                                resampler.is_some(),
+                                false,
+                                dither_mode,
+                                buffer_profile,
+                            );
+                            telemetry.set_playback_state(PlaybackState::Paused);
 
                             let start_frames = (position_ms * dec_sr as u64) / 1_000;
                             current = Some(ActiveStream {
@@ -1100,6 +1183,7 @@ fn run_audio_thread(
         }
 
         let mut exclusive_rate_switch: Option<ActiveStream> = None;
+        let mut drop_exclusive_after_loop = false;
 
         {
             let Some((ref handle, ref mut pcm_tx, ref mut bnd_tx, _cap)) = output_opt else {
@@ -1507,6 +1591,9 @@ fn run_audio_thread(
                             ab_loop = None;
                             telemetry.set_playback_state(PlaybackState::Stopped);
                             telemetry.set_limiter_state(false, 0.0);
+                            if is_exclusive {
+                                drop_exclusive_after_loop = true;
+                            }
                             let _ = event_tx.send(EngineEvent::PlaybackFinished);
                         } else {
                             thread::sleep(Duration::from_millis(8));
@@ -1520,8 +1607,17 @@ fn run_audio_thread(
                     xfade_mixer.reset();
                     telemetry.set_playback_state(PlaybackState::Stopped);
                     telemetry.set_limiter_state(false, 0.0);
+                    if is_exclusive {
+                        drop_exclusive_after_loop = true;
+                    }
                 }
             }
+        }
+
+        if drop_exclusive_after_loop {
+            output_opt = None;
+            written_stream_frames = 0;
+            telemetry.stream_frames.store(0, Ordering::Release);
         }
 
         if let Some(next) = exclusive_rate_switch {
@@ -1595,6 +1691,66 @@ fn run_audio_thread(
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prefill_ring_buffer(
+    dec: &mut SymphoniaDecoder,
+    out_ch: usize,
+    rg_stage: &mut ReplayGainStage,
+    mut resampler: Option<&mut ResamplerPipeline>,
+    dsp_chain: &mut DspChain,
+    telemetry: &AtomicTelemetry,
+    pcm_tx: &mut Producer<f32>,
+    decode_buf: &mut Vec<f32>,
+    channel_buf: &mut Vec<f32>,
+    resampled_buf: &mut Vec<f32>,
+    pending_out: &mut Vec<f32>,
+    pending_offset: &mut usize,
+    written_stream_frames: &mut u64,
+) -> u64 {
+    let mut prefilled_frames = 0_usize;
+    let mut prefill_decoded_frames = 0_u64;
+    let target_prefill_frames = 4096_usize;
+    while prefilled_frames < target_prefill_frames {
+        match dec.next_pcm_packet(decode_buf) {
+            Ok(true) => {
+                let in_ch = dec.info().channels as usize;
+                prefill_decoded_frames += (decode_buf.len() / in_ch.max(1)) as u64;
+                remap_channels(decode_buf, in_ch, channel_buf, out_ch);
+                rg_stage.process(channel_buf);
+                if let Some(r) = resampler.as_deref_mut() {
+                    resampled_buf.clear();
+                    if r.process_interleaved(channel_buf, resampled_buf).is_err() {
+                        break;
+                    }
+                    pending_out.extend_from_slice(resampled_buf);
+                } else {
+                    pending_out.extend_from_slice(channel_buf);
+                }
+                if !pending_out.is_empty() {
+                    dsp_chain.process(pending_out, false, telemetry);
+                    let avail = pcm_tx.slots();
+                    let to_write = avail.min(pending_out.len());
+                    let aligned = (to_write / out_ch) * out_ch;
+                    for &s in &pending_out[..aligned] {
+                        let _ = pcm_tx.push(s);
+                    }
+                    let pushed_frames = aligned / out_ch;
+                    prefilled_frames += pushed_frames;
+                    *written_stream_frames += pushed_frames as u64;
+                    if aligned < pending_out.len() {
+                        *pending_offset = aligned;
+                        break;
+                    }
+                    pending_out.clear();
+                    *pending_offset = 0;
+                }
+            }
+            Ok(false) | Err(_) => break,
+        }
+    }
+    prefill_decoded_frames
 }
 
 fn configure_resampler(src_sr: u32, dst_sr: u32, channels: u16) -> Option<ResamplerPipeline> {

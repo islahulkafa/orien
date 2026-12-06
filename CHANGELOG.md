@@ -4,6 +4,8 @@ All notable changes to Orien are documented in this file.
 
 ## [Unreleased]
 
+## [0.0.2-beta] - 2026-12-06
+
 ### Added
 - Windows taskbar integration (`ITaskbarList3`) with hover thumbnail transport buttons (`Previous`, `Play / Pause`, `Next`), live taskbar progress bar, Explorer restart recovery, and a toggle in **Settings -> Desktop**.
 - Per-view Quick Filter bar in `Tracks`, `Albums`, `Artists`, `Favorites`, and `Recently Played` headers (`Ctrl+F` to focus, `Escape` to clear, `Ctrl+K` for global Command Palette).
@@ -18,6 +20,7 @@ All notable changes to Orien are documented in this file.
 - Tabbed Settings navigation (`Audio`, `Library`, `Desktop`, `Hotkeys`, `Integrations`) and masked secret text inputs.
 
 ### Fixed & Improved
+- Released the WASAPI Exclusive audio endpoint (`IAudioClient`) whenever playback is stopped, paused, finished, or restored in a paused state, preventing Orien from muting other Windows applications while idle.
 - Fixed Windows SMTC metadata and cover thumbnail updates by initializing COM (`COINIT_MULTITHREADED`) on the media thread, correcting `file://` path formatting for WinRT, and retrying without cover on thumbnail errors.
 - Scaled up Orien's app icon across the titlebar, taskbar, `.ico`, and a dedicated transparent-background system tray icon.
 - Eliminated track-start ring underruns and `flush_ring` timeout races by priming the ring buffer before playback, extending `wait_for_ring_flush`, and pre-filling the initial WASAPI Exclusive buffer with silence.
