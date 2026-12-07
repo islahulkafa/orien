@@ -1,9 +1,10 @@
 use crate::state::AppState;
+use crate::views::track_table::TrackDragPayload;
 use gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
 };
-use orien_ui::{Icon, IconButton, Theme, format_duration_ms};
+use orien_ui::{Button, Icon, IconButton, Theme, format_duration_ms};
 
 #[derive(Clone)]
 struct QueueDragItem {
@@ -58,10 +59,16 @@ pub fn render_queue_drawer(
     let theme = Theme::get(cx);
     let queue_ids = state.queue.items().to_vec();
     let current_idx = state.queue.current_index();
+    let upcoming_count = state.queue.upcoming_count();
+    let dup_count = state.queue.duplicate_count();
     let track_map = state.track_index.clone();
     let entity_list = entity.clone();
     let save_entity = entity.clone();
     let clear_entity = entity.clone();
+    let e_shuf_rem = entity.clone();
+    let e_dedupe = entity.clone();
+    let e_clear_up = entity.clone();
+    let e_drop_append = entity.clone();
 
     let text_primary = theme.text_primary;
     let text_secondary = theme.text_secondary;
@@ -71,6 +78,7 @@ pub fn render_queue_drawer(
     let accent = theme.accent_primary;
 
     div()
+        .id("queue-drawer")
         .w(px(300.0))
         .h_full()
         .bg(theme.surface_sidebar)
@@ -78,6 +86,13 @@ pub fn render_queue_drawer(
         .border_color(theme.border_subtle)
         .flex()
         .flex_col()
+        .overflow_hidden()
+        .drag_over::<TrackDragPayload>(move |style, _, _, _| {
+            style.border_l_2().border_color(accent)
+        })
+        .on_drop::<TrackDragPayload>(move |dragged, _, cx| {
+            e_drop_append.update(cx, |s, cx| s.enqueue_tracks(&dragged.track_ids, cx));
+        })
         .child(
             div()
                 .px(px(14.0))
@@ -113,13 +128,49 @@ pub fn render_queue_drawer(
                                 .size(28.0)
                                 .icon_size(14.0)
                                 .on_click(move |_, _, cx| {
-                                    clear_entity.update(cx, |s, cx| {
-                                        s.queue.clear();
-                                        cx.notify();
-                                    });
+                                    clear_entity.update(cx, |s, cx| s.clear_queue(cx));
                                 }),
                         ),
                 ),
+        )
+        .when(
+            !queue_ids.is_empty() && (upcoming_count > 0 || dup_count > 0),
+            |el| {
+                el.child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .border_b_1()
+                        .border_color(theme.border_subtle)
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .when(upcoming_count >= 2, |bar| {
+                            bar.child(Button::new("q-shuffle-rem", "Shuffle Up Next").on_click(
+                                move |_, _, cx| {
+                                    e_shuf_rem.update(cx, |s, cx| s.shuffle_remaining_queue(cx));
+                                },
+                            ))
+                        })
+                        .when(dup_count > 0, |bar| {
+                            bar.child(
+                                Button::new("q-dedupe", format!("Dedupe ({dup_count})")).on_click(
+                                    move |_, _, cx| {
+                                        e_dedupe.update(cx, |s, cx| s.deduplicate_queue(cx));
+                                    },
+                                ),
+                            )
+                        })
+                        .when(upcoming_count > 0, |bar| {
+                            bar.child(Button::new("q-clear-up", "Clear Up Next").on_click(
+                                move |_, _, cx| {
+                                    e_clear_up.update(cx, |s, cx| s.clear_upcoming_queue(cx));
+                                },
+                            ))
+                        }),
+                )
+            },
         )
         .child(if queue_ids.is_empty() {
             div()
@@ -152,6 +203,7 @@ pub fn render_queue_drawer(
                         let jump_entity = entity_list.clone();
                         let rm_entity = entity_list.clone();
                         let drop_entity = entity_list.clone();
+                        let drop_track_entity = entity_list.clone();
                         let drag_payload = QueueDragItem {
                             from_index: idx,
                             title: title.clone(),
@@ -200,6 +252,15 @@ pub fn render_queue_drawer(
                                     s.move_queue_item(dragged.from_index, idx, cx)
                                 });
                             })
+                            .drag_over::<TrackDragPayload>(move |style, _, _, _| {
+                                style.border_t_2().border_color(accent)
+                            })
+                            .on_drop::<TrackDragPayload>(move |dragged, _, cx| {
+                                cx.stop_propagation();
+                                drop_track_entity.update(cx, |s, cx| {
+                                    s.insert_tracks_in_queue(idx, &dragged.track_ids, cx);
+                                });
+                            })
                             .on_click(move |_, _, cx| {
                                 jump_entity.update(cx, |s, cx| s.jump_queue(idx, cx));
                             })
@@ -241,8 +302,7 @@ pub fn render_queue_drawer(
                                             .icon_size(12.0)
                                             .on_click(move |_, _, cx| {
                                                 rm_entity.update(cx, |s, cx| {
-                                                    s.queue.remove_at(idx);
-                                                    cx.notify();
+                                                    s.remove_queue_item(idx, cx);
                                                 });
                                             }),
                                     ),
@@ -254,3 +314,11 @@ pub fn render_queue_drawer(
             .into_any_element()
         })
 }
+
+trait WhenExt: Sized {
+    fn when(self, condition: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if condition { f(self) } else { self }
+    }
+}
+
+impl<T> WhenExt for T {}

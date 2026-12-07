@@ -1,8 +1,8 @@
 use crate::LibraryError;
 use orien_core::{
-    Album, AlbumId, AlbumSort, ArtHash, Artist, ArtistId, ArtistSort, FolderEntry, Lyrics,
-    PendingScrobble, Playlist, PlaylistId, ScrobbleProvider, SessionState, Track, TrackId,
-    WaveformPeaks,
+    Album, AlbumId, AlbumSort, ArtHash, Artist, ArtistId, ArtistSort, CachedLyrics, FolderEntry,
+    Lyrics, LyricsSource, PendingScrobble, Playlist, PlaylistId, ScrobbleProvider, SessionState,
+    Track, TrackId, WaveformPeaks,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap};
@@ -599,6 +599,28 @@ impl LibraryDb {
         Ok(fav != 0)
     }
 
+    pub fn set_favorites_batch(
+        &mut self,
+        track_ids: &[TrackId],
+        favorite: bool,
+    ) -> Result<(), LibraryError> {
+        if track_ids.is_empty() {
+            return Ok(());
+        }
+        let val = if favorite { 1i64 } else { 0i64 };
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("UPDATE tracks SET is_favorite = ?1 WHERE id = ?2")?;
+            for &id in track_ids {
+                if id.0 > 0 {
+                    stmt.execute(params![val, id.0])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn query_favorites(&self) -> Result<Vec<Track>, LibraryError> {
         let sql = format!(
             "SELECT {TRACK_COLUMNS}
@@ -723,6 +745,14 @@ impl LibraryDb {
         Ok((entries, direct_tracks))
     }
 
+    pub fn query_folder_tracks_recursive(&self, dir: &Path) -> Result<Vec<Track>, LibraryError> {
+        let all_tracks = self.query_tracks(TrackSort::AlbumOrder, None)?;
+        Ok(all_tracks
+            .into_iter()
+            .filter(|t| t.path.starts_with(dir))
+            .collect())
+    }
+
     pub fn save_session(&self, session: &SessionState) -> Result<(), LibraryError> {
         let json = serde_json::to_string(session).unwrap_or_default();
         self.conn.execute(
@@ -741,17 +771,33 @@ impl LibraryDb {
     }
 
     pub fn get_cached_lyrics(&self, track_id: TrackId) -> Result<Option<Lyrics>, LibraryError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT kind, payload FROM lyrics_cache WHERE track_id = ?1")?;
-        let row: Option<(String, String)> = stmt
-            .query_row(params![track_id.0], |r| Ok((r.get(0)?, r.get(1)?)))
+        Ok(self.get_cached_lyrics_entry(track_id)?.map(|e| e.lyrics))
+    }
+
+    pub fn get_cached_lyrics_entry(
+        &self,
+        track_id: TrackId,
+    ) -> Result<Option<CachedLyrics>, LibraryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT kind, payload, source, offset_ms FROM lyrics_cache WHERE track_id = ?1",
+        )?;
+        let row: Option<(String, String, String, i64)> = stmt
+            .query_row(params![track_id.0], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
             .optional()?;
-        Ok(row.and_then(|(kind, payload)| match kind.as_str() {
-            "synced" => serde_json::from_str(&payload).ok().map(Lyrics::Synced),
-            "plain" => Some(Lyrics::Plain(payload)),
-            "none" => Some(Lyrics::None),
-            _ => None,
+        Ok(row.and_then(|(kind, payload, source, offset_ms)| {
+            let lyrics = match kind.as_str() {
+                "synced" => serde_json::from_str(&payload).ok().map(Lyrics::Synced)?,
+                "plain" => Lyrics::Plain(payload),
+                "none" => Lyrics::None,
+                _ => return None,
+            };
+            Some(CachedLyrics {
+                lyrics,
+                source: LyricsSource::from_db_str(&source),
+                offset_ms,
+            })
         }))
     }
 
@@ -760,14 +806,45 @@ impl LibraryDb {
         track_id: TrackId,
         lyrics: &Lyrics,
     ) -> Result<(), LibraryError> {
-        let (kind, payload) = match lyrics {
+        self.save_cached_lyrics_entry(
+            track_id,
+            &CachedLyrics {
+                lyrics: lyrics.clone(),
+                source: LyricsSource::None,
+                offset_ms: 0,
+            },
+        )
+    }
+
+    pub fn save_cached_lyrics_entry(
+        &self,
+        track_id: TrackId,
+        entry: &CachedLyrics,
+    ) -> Result<(), LibraryError> {
+        let (kind, payload) = match &entry.lyrics {
             Lyrics::Synced(lines) => ("synced", serde_json::to_string(lines).unwrap_or_default()),
             Lyrics::Plain(text) => ("plain", text.clone()),
             Lyrics::None => ("none", String::new()),
         };
         self.conn.execute(
-            "INSERT OR REPLACE INTO lyrics_cache (track_id, kind, payload, updated_at) VALUES (?1, ?2, ?3, ?4)",
-            params![track_id.0, kind, payload, unix_now()],
+            "INSERT OR REPLACE INTO lyrics_cache (track_id, kind, payload, source, offset_ms, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                track_id.0,
+                kind,
+                payload,
+                entry.source.as_db_str(),
+                entry.offset_ms,
+                unix_now()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_lyrics_offset(&self, track_id: TrackId, offset_ms: i64) -> Result<(), LibraryError> {
+        self.conn.execute(
+            "UPDATE lyrics_cache SET offset_ms = ?2, updated_at = ?3 WHERE track_id = ?1",
+            params![track_id.0, offset_ms, unix_now()],
         )?;
         Ok(())
     }
@@ -947,12 +1024,26 @@ impl LibraryDb {
         playlist_id: PlaylistId,
         item_id: i64,
     ) -> Result<(), LibraryError> {
+        self.remove_playlist_items(playlist_id, &[item_id])
+    }
+
+    pub fn remove_playlist_items(
+        &mut self,
+        playlist_id: PlaylistId,
+        item_ids: &[i64],
+    ) -> Result<(), LibraryError> {
+        if item_ids.is_empty() {
+            return Ok(());
+        }
         let now = unix_now();
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "DELETE FROM playlist_items WHERE id = ?1 AND playlist_id = ?2",
-            params![item_id, playlist_id.0],
-        )?;
+        {
+            let mut del =
+                tx.prepare("DELETE FROM playlist_items WHERE id = ?1 AND playlist_id = ?2")?;
+            for &item_id in item_ids {
+                del.execute(params![item_id, playlist_id.0])?;
+            }
+        }
         let ids: Vec<i64> = {
             let mut stmt = tx.prepare(
                 "SELECT id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position ASC, id ASC",
@@ -1006,6 +1097,53 @@ impl LibraryDb {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn deduplicate_playlist(&mut self, playlist_id: PlaylistId) -> Result<usize, LibraryError> {
+        let now = unix_now();
+        let tx = self.conn.transaction()?;
+        let items: Vec<(i64, i64)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, track_id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position ASC, id ASC",
+            )?;
+            let rows = stmt.query_map(params![playlist_id.0], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.filter_map(Result::ok).collect()
+        };
+
+        let mut seen = std::collections::HashSet::with_capacity(items.len());
+        let mut keep_ids = Vec::with_capacity(items.len());
+        let mut drop_ids = Vec::new();
+        for (item_id, track_id) in items {
+            if seen.insert(track_id) {
+                keep_ids.push(item_id);
+            } else {
+                drop_ids.push(item_id);
+            }
+        }
+
+        let removed = drop_ids.len();
+        if removed > 0 {
+            {
+                let mut del =
+                    tx.prepare("DELETE FROM playlist_items WHERE id = ?1 AND playlist_id = ?2")?;
+                for iid in drop_ids {
+                    del.execute(params![iid, playlist_id.0])?;
+                }
+            }
+            {
+                let mut upd =
+                    tx.prepare("UPDATE playlist_items SET position = ?1 WHERE id = ?2")?;
+                for (pos, iid) in keep_ids.into_iter().enumerate() {
+                    upd.execute(params![pos as i64, iid])?;
+                }
+            }
+            tx.execute(
+                "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
+                params![now, playlist_id.0],
+            )?;
+        }
+        tx.commit()?;
+        Ok(removed)
     }
 
     pub fn find_track_by_normalized_path(
@@ -1204,6 +1342,26 @@ fn migrate_schema(conn: &Connection) -> Result<(), LibraryError> {
             "ALTER TABLE playlist_items ADD COLUMN added_at INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
+    }
+
+    let mut lc_stmt = conn.prepare("PRAGMA table_info(lyrics_cache)")?;
+    let lc_cols: Vec<String> = lc_stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .collect();
+    if !lc_cols.is_empty() {
+        if !lc_cols.iter().any(|c| c == "source") {
+            conn.execute(
+                "ALTER TABLE lyrics_cache ADD COLUMN source TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !lc_cols.iter().any(|c| c == "offset_ms") {
+            conn.execute(
+                "ALTER TABLE lyrics_cache ADD COLUMN offset_ms INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
     }
 
     conn.execute_batch(
@@ -1482,6 +1640,73 @@ mod tests {
     }
 
     #[test]
+    fn lyrics_cache_migrates_and_persists_source_and_offset() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tracks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT NOT NULL UNIQUE,
+                mtime_secs INTEGER NOT NULL,
+                file_size INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album_artist TEXT NOT NULL,
+                album TEXT NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                codec TEXT NOT NULL,
+                sample_rate INTEGER NOT NULL,
+                channels INTEGER NOT NULL,
+                last_played_at INTEGER,
+                date_added INTEGER NOT NULL
+            );
+            CREATE TABLE playlists (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE playlist_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                added_at INTEGER NOT NULL
+            );
+            CREATE TABLE lyrics_cache (
+                track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            INSERT INTO tracks (path, mtime_secs, file_size, title, artist, album_artist, album, duration_ms, codec, sample_rate, channels, date_added)
+            VALUES ('C:/music/lyr.flac', 1, 100, 'Song', 'Artist', 'Artist', 'Album', 180000, 'FLAC', 44100, 2, 1);
+            INSERT INTO lyrics_cache (track_id, kind, payload, updated_at)
+            VALUES (1, 'plain', 'Old lyrics', 99);",
+        )
+        .unwrap();
+        migrate_schema(&conn).unwrap();
+        let db = LibraryDb { conn };
+        let entry = db.get_cached_lyrics_entry(TrackId(1)).unwrap().unwrap();
+        assert_eq!(entry.lyrics, Lyrics::Plain("Old lyrics".into()));
+        assert_eq!(entry.source, LyricsSource::None);
+        assert_eq!(entry.offset_ms, 0);
+
+        db.save_cached_lyrics_entry(
+            TrackId(1),
+            &CachedLyrics {
+                lyrics: Lyrics::Plain("New lyrics".into()),
+                source: LyricsSource::LrcLib,
+                offset_ms: -250,
+            },
+        )
+        .unwrap();
+        db.set_lyrics_offset(TrackId(1), 400).unwrap();
+        let updated = db.get_cached_lyrics_entry(TrackId(1)).unwrap().unwrap();
+        assert_eq!(updated.source, LyricsSource::LrcLib);
+        assert_eq!(updated.offset_ms, 400);
+    }
+
+    #[test]
     fn scrobble_queue_and_remote_art_cache_work() {
         let db = LibraryDb::open_in_memory().unwrap();
         assert_eq!(db.pending_scrobble_count().unwrap(), 0);
@@ -1563,5 +1788,102 @@ mod tests {
         let artists_by_tracks = db.query_artists_sorted(ArtistSort::TracksDesc).unwrap();
         assert_eq!(artists_by_tracks[0].name, "Alpha");
         assert_eq!(artists_by_tracks[1].name, "Zed");
+    }
+
+    #[test]
+    fn batch_favorites_and_playlist_item_removal_work() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        let rows = vec![
+            sample_track("C:/t1.flac", "T1", "Art", "Alb", 1),
+            sample_track("C:/t2.flac", "T2", "Art", "Alb", 2),
+            sample_track("C:/t3.flac", "T3", "Art", "Alb", 3),
+        ];
+        db.upsert_tracks_batch(&rows).unwrap();
+        let tracks = db.query_tracks(TrackSort::AlbumOrder, None).unwrap();
+        let ids: Vec<_> = tracks.iter().map(|t| t.id).collect();
+
+        db.set_favorites_batch(&ids[..2], true).unwrap();
+        let favs = db.query_favorites().unwrap();
+        assert_eq!(favs.len(), 2);
+        db.set_favorites_batch(&[ids[0]], false).unwrap();
+        let favs = db.query_favorites().unwrap();
+        assert_eq!(favs.len(), 1);
+        assert_eq!(favs[0].id, ids[1]);
+
+        let pid = db.create_playlist("Batch Test").unwrap();
+        db.add_tracks_to_playlist(pid, &ids).unwrap();
+        let entries = db.get_playlist_tracks(pid).unwrap();
+        assert_eq!(entries.len(), 3);
+
+        db.remove_playlist_items(pid, &[entries[0].item_id, entries[2].item_id])
+            .unwrap();
+        let remaining = db.get_playlist_tracks(pid).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].track.id, ids[1]);
+        assert_eq!(remaining[0].position, 0);
+
+        // Deduplicate playlist preserving first occurrence order
+        db.add_tracks_to_playlist(pid, &[ids[0], ids[1], ids[2], ids[0], ids[2]])
+            .unwrap();
+        let removed_dups = db.deduplicate_playlist(pid).unwrap();
+        assert_eq!(removed_dups, 3);
+        let deduped = db.get_playlist_tracks(pid).unwrap();
+        assert_eq!(
+            deduped.iter().map(|e| e.track.id).collect::<Vec<_>>(),
+            vec![ids[1], ids[0], ids[2]]
+        );
+        assert_eq!(
+            deduped.iter().map(|e| e.position).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn query_folder_tracks_recursive_filters_nested_tree_cleanly() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        let make_row = |path: &str, title: &str| NewTrackRow {
+            path: path.to_string(),
+            mtime_secs: 1,
+            file_size: 100,
+            title: title.to_string(),
+            artist: "Artist".to_string(),
+            album_artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            track_number: Some(1),
+            disc_number: Some(1),
+            year: Some(2024),
+            genre: None,
+            duration_ms: 180_000,
+            codec: "FLAC".to_string(),
+            sample_rate: 44_100,
+            bit_depth: Some(16),
+            bitrate_kbps: None,
+            channels: 2,
+            replay_gain_track_db: None,
+            replay_gain_album_db: None,
+            replay_gain_peak: None,
+            art_hash: None,
+        };
+        db.upsert_tracks_batch(&[
+            make_row("C:/Music/ArtistA/Alb1/01.flac", "A1"),
+            make_row("C:/Music/ArtistA/Alb2/02.flac", "A2"),
+            make_row("C:/Music/ArtistB/03.flac", "B1"),
+        ])
+        .unwrap();
+
+        let a_tracks = db
+            .query_folder_tracks_recursive(Path::new("C:/Music/ArtistA"))
+            .unwrap();
+        assert_eq!(a_tracks.len(), 2);
+        assert!(
+            a_tracks
+                .iter()
+                .all(|t| t.path.starts_with("C:/Music/ArtistA"))
+        );
+
+        let all_music = db
+            .query_folder_tracks_recursive(Path::new("C:/Music"))
+            .unwrap();
+        assert_eq!(all_music.len(), 3);
     }
 }

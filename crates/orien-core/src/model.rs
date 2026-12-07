@@ -285,8 +285,10 @@ pub struct SignalPath {
     pub buffer_fill_pct: f32,
     pub underrun_count: u64,
     pub exclusive_active: bool,
+    pub exclusive_negotiated_from: Option<u32>,
     pub exclusive_fallback_reason: Option<String>,
     pub device_bit_depth: Option<u16>,
+    pub resampler_profile: ResamplerProfile,
     pub eq_active: bool,
     pub eq_mode: EqMode,
     pub eq_preset_name: Option<String>,
@@ -573,6 +575,80 @@ impl BufferProfile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResamplerProfile {
+    Fast,
+    #[default]
+    Balanced,
+    Reference,
+}
+
+impl ResamplerProfile {
+    pub const ALL: [Self; 3] = [Self::Fast, Self::Balanced, Self::Reference];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fast => "Fast",
+            Self::Balanced => "Balanced",
+            Self::Reference => "Reference",
+        }
+    }
+
+    pub const fn spec_label(self) -> &'static str {
+        match self {
+            Self::Fast => "Blackman / 512",
+            Self::Balanced => "BlackmanHarris2 / 1024",
+            Self::Reference => "BlackmanHarris2 / 4096",
+        }
+    }
+}
+
+pub fn format_rate_khz(sample_rate: u32) -> String {
+    if sample_rate.is_multiple_of(1_000) {
+        format!("{}", sample_rate / 1_000)
+    } else {
+        format!("{:.1}", sample_rate as f64 / 1_000.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DacCapabilities {
+    pub shared_sample_rate: Option<u32>,
+    pub shared_bit_depth: Option<u16>,
+    pub exclusive_sample_rates: Vec<u32>,
+    pub exclusive_max_bit_depth: Option<u16>,
+    pub exclusive_available: bool,
+}
+
+impl DacCapabilities {
+    pub fn format_summary(&self) -> String {
+        let mut parts = Vec::with_capacity(2);
+        if let Some(sr) = self.shared_sample_rate {
+            let mut s = format!("Shared {} kHz", format_rate_khz(sr));
+            if let Some(bits) = self.shared_bit_depth {
+                s.push_str(&format!(" ({bits}-bit)"));
+            }
+            parts.push(s);
+        }
+        if self.exclusive_available && !self.exclusive_sample_rates.is_empty() {
+            let rates: Vec<String> = self
+                .exclusive_sample_rates
+                .iter()
+                .map(|&r| format_rate_khz(r))
+                .collect();
+            let bits = self
+                .exclusive_max_bit_depth
+                .map(|b| format!(" up to {b}-bit"))
+                .unwrap_or_default();
+            parts.push(format!("Exclusive: {} kHz{bits}", rates.join(" / ")));
+        } else {
+            parts.push("Exclusive: unavailable or in use".to_string());
+        }
+        parts.join(" | ")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CrossfadeConfig {
@@ -603,6 +679,103 @@ pub enum Lyrics {
     None,
     Plain(String),
     Synced(Vec<LyricLine>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LyricsSource {
+    #[default]
+    None,
+    SidecarLrc,
+    SidecarTxt,
+    Embedded,
+    LrcLib,
+    Imported,
+}
+
+impl LyricsSource {
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::SidecarLrc => "sidecar_lrc",
+            Self::SidecarTxt => "sidecar_txt",
+            Self::Embedded => "embedded",
+            Self::LrcLib => "lrclib",
+            Self::Imported => "imported",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Self {
+        match raw {
+            "sidecar_lrc" => Self::SidecarLrc,
+            "sidecar_txt" => Self::SidecarTxt,
+            "embedded" => Self::Embedded,
+            "lrclib" => Self::LrcLib,
+            "imported" => Self::Imported,
+            _ => Self::None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::SidecarLrc => "Local .lrc",
+            Self::SidecarTxt => "Local .txt",
+            Self::Embedded => "Embedded",
+            Self::LrcLib => "LRCLIB",
+            Self::Imported => "Imported",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CachedLyrics {
+    pub lyrics: Lyrics,
+    pub source: LyricsSource,
+    pub offset_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LrcLibCandidate {
+    pub id: i64,
+    #[serde(rename = "trackName", default)]
+    pub track_name: String,
+    #[serde(rename = "artistName", default)]
+    pub artist_name: String,
+    #[serde(rename = "albumName", default)]
+    pub album_name: String,
+    #[serde(default)]
+    pub duration: f64,
+    #[serde(default)]
+    pub instrumental: bool,
+    #[serde(rename = "syncedLyrics")]
+    pub synced_lyrics: Option<String>,
+    #[serde(rename = "plainLyrics")]
+    pub plain_lyrics: Option<String>,
+}
+
+impl LrcLibCandidate {
+    pub fn is_synced(&self) -> bool {
+        self.synced_lyrics
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+}
+
+/// Applies a signed timing offset (`+ms` delays lyrics, `-ms` advances them), clamped to `0`.
+pub fn effective_lyric_time_ms(time_ms: u64, offset_ms: i64) -> u64 {
+    if offset_ms >= 0 {
+        time_ms.saturating_add(offset_ms as u64)
+    } else {
+        time_ms.saturating_sub(offset_ms.unsigned_abs())
+    }
+}
+
+/// Returns the active lyric line index for `position_ms` with `offset_ms` applied.
+pub fn active_lyric_index(lines: &[LyricLine], position_ms: u64, offset_ms: i64) -> usize {
+    lines
+        .iter()
+        .rposition(|l| effective_lyric_time_ms(l.time_ms, offset_ms) <= position_ms)
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -863,6 +1036,24 @@ impl ScrobbleProvider {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateCheckConfig {
+    pub check_on_startup: bool,
+    pub include_prereleases: bool,
+    pub skipped_version: Option<String>,
+}
+
+impl Default for UpdateCheckConfig {
+    fn default() -> Self {
+        Self {
+            check_on_startup: true,
+            include_prereleases: env!("CARGO_PKG_VERSION").contains('-'),
+            skipped_version: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingScrobble {
     pub id: i64,
@@ -874,4 +1065,275 @@ pub struct PendingScrobble {
     pub listened_at: i64,
     pub attempts: u32,
     pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceEqSnapshot {
+    pub enabled: bool,
+    pub mode: EqMode,
+    pub preamp_db: f32,
+    pub bands_db: [f32; EQ_BAND_COUNT],
+    pub active_preset: Option<String>,
+    pub parametric_preamp_db: f32,
+    pub parametric_bands: Vec<ParametricBand>,
+    pub active_parametric_profile: Option<String>,
+}
+
+impl Default for DeviceEqSnapshot {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: EqMode::Graphic,
+            preamp_db: 0.0,
+            bands_db: [0.0; EQ_BAND_COUNT],
+            active_preset: Some("Flat".to_string()),
+            parametric_preamp_db: 0.0,
+            parametric_bands: Vec::new(),
+            active_parametric_profile: None,
+        }
+    }
+}
+
+impl DeviceEqSnapshot {
+    pub fn from_eq_config(eq: &EqConfig) -> Self {
+        Self {
+            enabled: eq.enabled,
+            mode: eq.mode,
+            preamp_db: eq.preamp_db,
+            bands_db: eq.bands_db,
+            active_preset: eq.active_preset.clone(),
+            parametric_preamp_db: eq.parametric_preamp_db,
+            parametric_bands: eq.parametric_bands.clone(),
+            active_parametric_profile: eq.active_parametric_profile.clone(),
+        }
+    }
+
+    pub fn apply_to(&self, eq: &mut EqConfig) {
+        eq.enabled = self.enabled;
+        eq.mode = self.mode;
+        eq.preamp_db = self.preamp_db;
+        eq.bands_db = self.bands_db;
+        eq.active_preset = self.active_preset.clone();
+        eq.parametric_preamp_db = self.parametric_preamp_db;
+        eq.parametric_bands = self.parametric_bands.clone();
+        eq.active_parametric_profile = self.active_parametric_profile.clone();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceAudioProfile {
+    pub volume: f32,
+    pub muted: bool,
+    pub output_mode: OutputMode,
+    pub dither_mode: DitherMode,
+    pub buffer_profile: BufferProfile,
+    pub resampler_profile: ResamplerProfile,
+    pub eq: DeviceEqSnapshot,
+    pub dsp: DspConfig,
+}
+
+impl Default for DeviceAudioProfile {
+    fn default() -> Self {
+        Self {
+            volume: 0.50,
+            muted: false,
+            output_mode: OutputMode::Shared,
+            dither_mode: DitherMode::Auto,
+            buffer_profile: BufferProfile::Balanced,
+            resampler_profile: ResamplerProfile::Balanced,
+            eq: DeviceEqSnapshot::default(),
+            dsp: DspConfig::default(),
+        }
+    }
+}
+
+impl DeviceAudioProfile {
+    pub fn safe_neutral(current_volume: f32) -> Self {
+        Self {
+            volume: current_volume.clamp(0.0, 0.50),
+            ..Self::default()
+        }
+    }
+
+    pub fn capture_from_config(cfg: &crate::Config) -> Self {
+        Self {
+            volume: cfg.volume.clamp(0.0, 1.0),
+            muted: cfg.muted,
+            output_mode: cfg.output_mode,
+            dither_mode: cfg.dither_mode,
+            buffer_profile: cfg.buffer_profile,
+            resampler_profile: cfg.resampler_profile,
+            eq: DeviceEqSnapshot::from_eq_config(&cfg.eq),
+            dsp: cfg.dsp.clone(),
+        }
+    }
+
+    pub fn apply_to_config(&self, cfg: &mut crate::Config) {
+        cfg.volume = self.volume.clamp(0.0, 1.0);
+        cfg.muted = self.muted;
+        cfg.output_mode = self.output_mode;
+        cfg.dither_mode = self.dither_mode;
+        cfg.buffer_profile = self.buffer_profile;
+        cfg.resampler_profile = self.resampler_profile;
+        self.eq.apply_to(&mut cfg.eq);
+        cfg.dsp = self.dsp.clone();
+    }
+
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::with_capacity(5);
+        parts.push(match self.output_mode {
+            OutputMode::Shared => "Shared".to_string(),
+            OutputMode::Exclusive => "WASAPI Exclusive".to_string(),
+        });
+        if self.muted {
+            parts.push("Muted".to_string());
+        } else {
+            parts.push(format!(
+                "{}%",
+                (self.volume.clamp(0.0, 1.0) * 100.0).round() as u32
+            ));
+        }
+        if self.dsp.bypass_all {
+            parts.push("Direct Bypass".to_string());
+        } else {
+            if self.eq.enabled {
+                let eq_label = match self.eq.mode {
+                    EqMode::Graphic => format!(
+                        "Graphic EQ ({})",
+                        self.eq.active_preset.as_deref().unwrap_or("Custom")
+                    ),
+                    EqMode::Parametric => format!(
+                        "Parametric EQ ({})",
+                        self.eq
+                            .active_parametric_profile
+                            .as_deref()
+                            .unwrap_or("Custom")
+                    ),
+                };
+                parts.push(eq_label);
+            }
+            if self.dsp.bs2b.enabled {
+                parts.push(format!("BS2B ({})", self.dsp.bs2b.preset.label()));
+            }
+        }
+        parts.join(", ")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualizerStyle {
+    #[default]
+    MirroredBars,
+    SmoothWave,
+    StereoOscilloscope,
+}
+
+impl VisualizerStyle {
+    pub const ALL: [Self; 3] = [
+        Self::MirroredBars,
+        Self::SmoothWave,
+        Self::StereoOscilloscope,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::MirroredBars => "Mirrored Bars",
+            Self::SmoothWave => "Smooth Wave",
+            Self::StereoOscilloscope => "Oscilloscope",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::MirroredBars => "Bars",
+            Self::SmoothWave => "Wave",
+            Self::StereoOscilloscope => "Scope",
+        }
+    }
+
+    pub const fn cycle(self) -> Self {
+        match self {
+            Self::MirroredBars => Self::SmoothWave,
+            Self::SmoothWave => Self::StereoOscilloscope,
+            Self::StereoOscilloscope => Self::MirroredBars,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioMeterSnapshot {
+    pub peak_l_db: f32,
+    pub peak_r_db: f32,
+    pub rms_l_db: f32,
+    pub rms_r_db: f32,
+    pub peak_hold_l_db: f32,
+    pub peak_hold_r_db: f32,
+    pub true_peak_dbtp: f32,
+    pub clip_detected: bool,
+    pub momentary_lufs: f32,
+    pub correlation: f32,
+}
+
+impl Default for AudioMeterSnapshot {
+    fn default() -> Self {
+        Self {
+            peak_l_db: -60.0,
+            peak_r_db: -60.0,
+            rms_l_db: -60.0,
+            rms_r_db: -60.0,
+            peak_hold_l_db: -60.0,
+            peak_hold_r_db: -60.0,
+            true_peak_dbtp: -60.0,
+            clip_detected: false,
+            momentary_lufs: -70.0,
+            correlation: 0.0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lyric_offset_clamps_and_finds_active_line() {
+        assert_eq!(effective_lyric_time_ms(1_000, 250), 1_250);
+        assert_eq!(effective_lyric_time_ms(1_000, -400), 600);
+        assert_eq!(effective_lyric_time_ms(200, -500), 0);
+
+        let lines = vec![
+            LyricLine {
+                time_ms: 1_000,
+                text: "One".into(),
+            },
+            LyricLine {
+                time_ms: 2_000,
+                text: "Two".into(),
+            },
+            LyricLine {
+                time_ms: 3_000,
+                text: "Three".into(),
+            },
+        ];
+        assert_eq!(active_lyric_index(&lines, 1_500, 0), 0);
+        assert_eq!(active_lyric_index(&lines, 1_500, -600), 1);
+        assert_eq!(active_lyric_index(&lines, 2_100, 200), 0);
+        assert_eq!(active_lyric_index(&lines, 2_200, 200), 1);
+
+        let summary = DacCapabilities {
+            shared_sample_rate: Some(48_000),
+            shared_bit_depth: Some(32),
+            exclusive_sample_rates: vec![44_100, 48_000, 96_000],
+            exclusive_max_bit_depth: Some(24),
+            exclusive_available: true,
+        }
+        .format_summary();
+        assert_eq!(
+            summary,
+            "Shared 48 kHz (32-bit) | Exclusive: 44.1 / 48 / 96 kHz up to 24-bit"
+        );
+    }
 }

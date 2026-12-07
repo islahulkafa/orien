@@ -17,15 +17,30 @@ pub fn render_tag_editor_modal(
         return div().into_any_element();
     };
 
-    let (heading, subtitle, is_album_batch) = match &ed.target {
+    let (heading, subtitle, hide_track_fields, hide_artist_field, is_selection_batch) = match &ed
+        .target
+    {
         TagEditorTarget::Single(t) => (
             SharedString::from("Properties & Tags"),
             SharedString::from(format!("{} - {}", t.artist, t.title)),
             false,
+            false,
+            false,
         ),
-        TagEditorTarget::Album { tracks, .. } => (
+        TagEditorTarget::Album { tracks } => (
             SharedString::from("Edit Album Tags"),
             SharedString::from(format!("Applying shared tags to {} tracks", tracks.len())),
+            true,
+            true,
+            false,
+        ),
+        TagEditorTarget::Selection { tracks, .. } => (
+            SharedString::from(format!("Edit Tags ({} Tracks)", tracks.len())),
+            SharedString::from(
+                "Only modified fields are written; untouched mixed fields remain unchanged per file.",
+            ),
+            true,
+            false,
             true,
         ),
     };
@@ -101,7 +116,7 @@ pub fn render_tag_editor_modal(
         ArtworkEdit::Remove => "Pending removal".into(),
     };
 
-    let body = if ed.tab == TagEditorTab::Tags || is_album_batch {
+    let body = if ed.tab == TagEditorTab::Tags || hide_track_fields {
         div()
             .flex()
             .flex_col()
@@ -175,7 +190,7 @@ pub fn render_tag_editor_modal(
                             ),
                     ),
             )
-            .when(!is_album_batch, |el| {
+            .when(!hide_track_fields, |el| {
                 el.child(
                     div()
                         .flex()
@@ -183,6 +198,9 @@ pub fn render_tag_editor_modal(
                         .child(labeled_field("Title", ed.title.clone()))
                         .child(labeled_field("Artist", ed.artist.clone())),
                 )
+            })
+            .when(is_selection_batch && !hide_artist_field, |el| {
+                el.child(labeled_field("Artist", ed.artist.clone()))
             })
             .child(
                 div()
@@ -195,7 +213,7 @@ pub fn render_tag_editor_modal(
                 div()
                     .flex()
                     .gap(px(10.0))
-                    .when(!is_album_batch, |el| {
+                    .when(!hide_track_fields, |el| {
                         el.child(labeled_field("Track #", ed.track_number.clone()))
                             .child(labeled_field("Disc #", ed.disc_number.clone()))
                     })
@@ -381,7 +399,7 @@ pub fn render_tag_editor_modal(
                                         .child(subtitle),
                                 ),
                         )
-                        .when(!is_album_batch, |el| {
+                        .when(!hide_track_fields, |el| {
                             el.child(
                                 div()
                                     .flex()
@@ -427,7 +445,7 @@ pub fn render_tag_editor_modal(
                                         e_cancel.update(cx, |s, cx| s.close_tag_editor(cx));
                                     },
                                 ))
-                                .when(ed.tab == TagEditorTab::Tags || is_album_batch, |el| {
+                                .when(ed.tab == TagEditorTab::Tags || hide_track_fields, |el| {
                                     el.child(
                                         Button::new("te-save", save_label).primary(true).on_click(
                                             move |_, _, cx| {

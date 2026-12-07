@@ -12,12 +12,13 @@ pub mod scrobble;
 pub mod single_instance;
 pub mod taskbar;
 pub mod tray;
+pub mod updater;
 pub mod window_ops;
 
 pub use app_icon::{encode_ico_multi_size, render_orien_icon_rgba};
 pub use dialogs::{
-    pick_artwork_image_file, pick_eq_export_file, pick_eq_import_file, pick_m3u_export_file,
-    pick_m3u_import_file, pick_music_folder,
+    pick_artwork_image_file, pick_eq_export_file, pick_eq_import_file, pick_lrc_import_file,
+    pick_m3u_export_file, pick_m3u_import_file, pick_music_folder,
 };
 pub use discord_rpc::{DiscordActivity, DiscordRpcBridge, lookup_itunes_artwork_url};
 pub use file_assoc::{
@@ -36,6 +37,7 @@ pub use scrobble::{
 pub use single_instance::{InstanceAcquisition, IpcCommand, SingleInstanceGuard};
 pub use taskbar::{TaskbarBridge, TaskbarCommand};
 pub use tray::{SystemTrayBridge, TrayCommand, tray_channel};
+pub use updater::{UpdateCheckOutcome, UpdateReleaseInfo, check_for_updates};
 pub use window_ops::{
     apply_window_icon, hide_window, is_window_visible, set_window_topmost, show_and_focus_window,
 };

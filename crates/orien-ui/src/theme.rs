@@ -58,7 +58,7 @@ impl Theme {
             border_strong: rgb(0xC8C8C0).into(),
             text_primary: rgb(0x17181A).into(),
             text_secondary: rgb(0x575B63).into(),
-            text_muted: rgb(0x878C96).into(),
+            text_muted: rgb(0x636872).into(),
             accent_primary: rgb(0xB85A1F).into(),
             accent_fg: rgb(0xFFFFFF).into(),
             accent_muted: rgb(0xF4E4D8).into(),

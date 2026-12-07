@@ -79,6 +79,8 @@ CREATE TABLE IF NOT EXISTS lyrics_cache (
     track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
     payload TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    offset_ms INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
 );
 

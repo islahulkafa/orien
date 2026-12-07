@@ -43,6 +43,13 @@ pub fn pick_artwork_image_file() -> Option<PathBuf> {
         .pick_file()
 }
 
+pub fn pick_lrc_import_file() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Import Lyrics File")
+        .add_filter("Lyrics", &["lrc", "txt"])
+        .pick_file()
+}
+
 pub fn pick_eq_import_file() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_title("Import EqualizerAPO / AutoEQ Profile")

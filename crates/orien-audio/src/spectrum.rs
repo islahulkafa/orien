@@ -86,7 +86,7 @@ impl SpectrumAnalyzer {
             {
                 let norm = 2.0 / FFT_SIZE as f32;
                 let bin_hz = sr / FFT_SIZE as f32;
-                let max_freq = 16_000.0_f32.min(sr * 0.45);
+                let max_freq = 14_000.0_f32.min(sr * 0.45);
                 let min_freq = 40.0_f32;
                 let ratio = (max_freq / min_freq).max(1.1);
                 let max_bin = self.fft_out.len().saturating_sub(1);
@@ -118,12 +118,14 @@ impl SpectrumAnalyzer {
                         (sum_sq / count).sqrt()
                     };
 
-                    let db = if mag > 1e-7 {
-                        20.0 * mag.log10()
+                    *slot = if mag > 1e-7 {
+                        let db = 20.0 * mag.log10();
+                        let f_center = (f0 * f1).sqrt();
+                        let tilt_db = 2.8 * (f_center / 400.0).log2().clamp(-1.5, 4.5);
+                        (((db + tilt_db) - MIN_DB) / (MAX_DB - MIN_DB)).clamp(0.0, 1.0)
                     } else {
-                        MIN_DB
+                        0.0
                     };
-                    *slot = ((db - MIN_DB) / (MAX_DB - MIN_DB)).clamp(0.0, 1.0);
                 }
 
                 for b in 0..SPECTRUM_BANDS {
@@ -138,15 +140,15 @@ impl SpectrumAnalyzer {
                         raw_targets[b]
                     };
                     let blended =
-                        (left * 0.12 + raw_targets[b] * 0.76 + right * 0.12).clamp(0.0, 1.0);
-                    self.target_bands[b] = blended.powf(0.82);
+                        (left * 0.14 + raw_targets[b] * 0.72 + right * 0.14).clamp(0.0, 1.0);
+                    self.target_bands[b] = blended.powf(0.84);
                 }
             }
         }
 
         let dt = dt_secs.clamp(0.001, 0.05);
-        let attack_alpha = 1.0 - (-dt / 0.032).exp();
-        let decay_alpha = 1.0 - (-dt / 0.140).exp();
+        let attack_alpha = 1.0 - (-dt / 0.055).exp();
+        let decay_alpha = 1.0 - (-dt / 0.220).exp();
 
         for b in 0..SPECTRUM_BANDS {
             let target = self.target_bands[b];
@@ -164,7 +166,7 @@ impl SpectrumAnalyzer {
 
     pub fn decay_step(&mut self) -> [f32; SPECTRUM_BANDS] {
         for b in &mut self.bands {
-            *b *= 0.80;
+            *b *= 0.88;
             if *b < 0.005 {
                 *b = 0.0;
             }

@@ -1,8 +1,9 @@
 use crate::state::{AppState, Route};
 use crate::views::{
-    album_grid, artist_view, command_palette, eq_popover, folder_view, now_playing, playlist_modal,
-    playlist_view, queue_drawer, settings_view, sidebar, signal_path, sleep_popover,
-    tag_editor_modal, track_table, transport_bar,
+    album_grid, artist_view, command_palette, eq_popover, folder_view, lyrics_search_modal,
+    now_playing, playlist_modal, playlist_view, queue_drawer, settings_view, shortcuts_modal,
+    sidebar, signal_path, sleep_popover, tag_editor_modal, track_table, transport_bar,
+    update_modal,
 };
 use gpui::{
     App, AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
@@ -96,6 +97,7 @@ impl OrienShell {
                 let res = this.update_in(cx, |shell, win, cx| {
                     let mut tray_cmds = Vec::new();
                     let mut ipc_cmds = Vec::new();
+                    let mut window_ops: Vec<(bool, Option<isize>)> = Vec::new();
                     shell.state.update(cx, |s, _cx| {
                         while let Ok(c) = s.tray_rx.try_recv() {
                             tray_cmds.push(c);
@@ -112,16 +114,14 @@ impl OrienShell {
                             TrayCommand::ToggleVisibility => {
                                 let raw = shell.state.read(cx).raw_hwnd;
                                 if is_window_visible(raw) {
-                                    hide_window(raw);
+                                    window_ops.push((false, raw));
                                 } else {
-                                    show_and_focus_window(raw);
-                                    win.activate_window();
+                                    window_ops.push((true, raw));
                                 }
                             }
                             TrayCommand::Show => {
                                 let raw = shell.state.read(cx).raw_hwnd;
-                                show_and_focus_window(raw);
-                                win.activate_window();
+                                window_ops.push((true, raw));
                             }
                             TrayCommand::PlayPause => {
                                 shell.state.update(cx, |s, cx| s.toggle_play_pause(cx));
@@ -141,7 +141,7 @@ impl OrienShell {
                                     s.prepare_shutdown();
                                 });
                                 cx.quit();
-                                return;
+                                return Vec::new();
                             }
                         }
                     }
@@ -150,8 +150,7 @@ impl OrienShell {
                         match cmd {
                             IpcCommand::OpenPaths(paths) => {
                                 let raw = shell.state.read(cx).raw_hwnd;
-                                show_and_focus_window(raw);
-                                win.activate_window();
+                                window_ops.push((true, raw));
                                 if !paths.is_empty() {
                                     shell
                                         .state
@@ -174,18 +173,29 @@ impl OrienShell {
                                 cx.notify();
                                 s.raw_hwnd
                             });
-                            show_and_focus_window(raw);
-                            win.activate_window();
+                            window_ops.push((true, raw));
                         } else {
                             shell
                                 .state
                                 .update(cx, |s, cx| s.request_mini_player(win, cx));
                         }
                     }
+
+                    window_ops
                 });
 
-                if res.is_err() {
-                    break;
+                match res {
+                    Ok(window_ops) => {
+                        for (show, raw) in window_ops {
+                            if show {
+                                show_and_focus_window(raw);
+                                let _ = cx.update(|win, _| win.activate_window());
+                            } else {
+                                hide_window(raw);
+                            }
+                        }
+                    }
+                    Err(_) => break,
                 }
             }
         });
@@ -241,7 +251,7 @@ impl OrienShell {
             self.state.update(cx, |s, cx| {
                 if s.is_fullscreen {
                     s.is_fullscreen = false;
-                    window.defer(cx, |win, _| win.toggle_fullscreen());
+                    crate::state::schedule_toggle_fullscreen(window, cx);
                 }
                 s.set_route(Route::Settings, cx);
             });
@@ -272,6 +282,22 @@ impl OrienShell {
             return;
         }
 
+        if (mods.control || mods.platform) && key == "a" {
+            let st = self.state.read(cx);
+            let modal_open = st.show_command_palette
+                || st.show_shortcuts_modal
+                || st.tag_editor.is_some()
+                || st.playlist_modal.is_some()
+                || st.lyrics_search_modal.is_some()
+                || st.show_update_modal
+                || st.any_text_input_focused(window, cx);
+            if !modal_open {
+                self.state
+                    .update(cx, |s, cx| s.select_all_visible_tracks(cx));
+                return;
+            }
+        }
+
         if (mods.control || mods.platform) && key == "e" {
             self.state.update(cx, |s, cx| s.toggle_eq_popover(cx));
             return;
@@ -295,14 +321,31 @@ impl OrienShell {
             return;
         }
 
+        if ((mods.control || mods.platform) && key == "/") || key == "f1" {
+            self.state.update(cx, |s, cx| {
+                if s.show_shortcuts_modal {
+                    s.close_shortcuts_modal(cx);
+                } else {
+                    s.open_shortcuts_modal(cx);
+                }
+            });
+            return;
+        }
+
         if key == "escape" {
             self.state.update(cx, |s, cx| {
                 if s.context_menu.is_some() {
                     s.context_menu = None;
+                } else if s.show_shortcuts_modal {
+                    s.show_shortcuts_modal = false;
+                } else if s.show_update_modal {
+                    s.show_update_modal = false;
                 } else if s.tag_editor.is_some() {
                     s.tag_editor = None;
                 } else if s.playlist_modal.is_some() {
                     s.playlist_modal = None;
+                } else if s.lyrics_search_modal.is_some() {
+                    s.lyrics_search_modal = None;
                 } else if s.show_command_palette {
                     s.show_command_palette = false;
                 } else if s.show_eq_popover {
@@ -311,11 +354,13 @@ impl OrienShell {
                     s.show_sleep_popover = false;
                 } else if s.show_signal_popover {
                     s.show_signal_popover = false;
+                } else if s.selected_track_indices.len() > 1 {
+                    s.clear_track_selection();
                 } else if !s.view_filter_query.is_empty() && s.route_supports_quick_filter() {
                     s.clear_view_filter(cx);
                 } else if s.is_fullscreen {
                     s.is_fullscreen = false;
-                    window.defer(cx, |win, _| win.toggle_fullscreen());
+                    crate::state::schedule_toggle_fullscreen(window, cx);
                 }
                 cx.notify();
             });
@@ -332,6 +377,13 @@ impl OrienShell {
                 self.state
                     .update(cx, |s, cx| s.submit_playlist_modal(window, cx));
                 self.focus_handle.focus(window, cx);
+            }
+            return;
+        }
+
+        if self.state.read(cx).lyrics_search_modal.is_some() {
+            if key == "enter" {
+                self.state.update(cx, |s, cx| s.run_lyrics_search(cx));
             }
             return;
         }
@@ -385,14 +437,19 @@ impl OrienShell {
             }
         }
 
-        let palette_focused = self
-            .state
-            .read(cx)
-            .palette_input
-            .read(cx)
-            .focus_handle
-            .is_focused(window);
-        if palette_focused {
+        if self.state.read(cx).any_text_input_focused(window, cx) {
+            return;
+        }
+
+        if self.state.read(cx).show_shortcuts_modal {
+            return;
+        }
+
+        let is_question = key == "?"
+            || (key == "/" && mods.shift)
+            || ev.keystroke.key_char.as_deref() == Some("?");
+        if is_question {
+            self.state.update(cx, |s, cx| s.open_shortcuts_modal(cx));
             return;
         }
 
@@ -417,49 +474,79 @@ impl OrienShell {
                 });
             }
             "up" => {
+                let shift = mods.shift;
                 self.state.update(cx, |s, cx| {
                     let len = s.active_track_list().len();
-                    if len > 0 {
-                        s.selected_track_index = Some(match s.selected_track_index {
-                            Some(i) if i > 0 => i - 1,
-                            _ => 0,
-                        });
+                    if let Some(next_idx) = s.step_track_selection(-1, shift, len) {
+                        if matches!(s.route, Route::PlaylistDetail(_)) {
+                            s.playlist_list_scroll
+                                .scroll_to_item(next_idx, gpui::ScrollStrategy::Nearest);
+                        } else {
+                            s.track_list_scroll
+                                .scroll_to_item(next_idx, gpui::ScrollStrategy::Nearest);
+                        }
                         cx.notify();
                     }
                 });
             }
             "down" => {
+                let shift = mods.shift;
                 self.state.update(cx, |s, cx| {
                     let len = s.active_track_list().len();
-                    if len > 0 {
-                        s.selected_track_index = Some(match s.selected_track_index {
-                            Some(i) if i + 1 < len => i + 1,
-                            Some(i) => i,
-                            None => 0,
-                        });
+                    if let Some(next_idx) = s.step_track_selection(1, shift, len) {
+                        if matches!(s.route, Route::PlaylistDetail(_)) {
+                            s.playlist_list_scroll
+                                .scroll_to_item(next_idx, gpui::ScrollStrategy::Nearest);
+                        } else {
+                            s.track_list_scroll
+                                .scroll_to_item(next_idx, gpui::ScrollStrategy::Nearest);
+                        }
                         cx.notify();
                     }
                 });
             }
             "enter" => {
                 self.state.update(cx, |s, cx| {
-                    let list = s.active_track_list();
-                    if let Some(idx) = s.selected_track_index
-                        && idx < list.len()
-                    {
-                        s.play_tracks_at(&list, idx, cx);
+                    if s.selected_track_indices.len() >= 2 {
+                        let selected = s.selected_tracks();
+                        s.play_selected_tracks(&selected, cx);
+                    } else {
+                        let list = s.active_track_list();
+                        if let Some(idx) = s.selected_track_index
+                            && idx < list.len()
+                        {
+                            s.play_tracks_at(&list, idx, cx);
+                        }
                     }
                 });
             }
             "f" => {
                 self.state.update(cx, |s, cx| {
-                    let list = s.active_track_list();
-                    let target_id = s
-                        .selected_track_index
-                        .and_then(|i| list.get(i).map(|t| t.id))
-                        .or_else(|| s.active_track.as_ref().map(|t| t.id));
-                    if let Some(id) = target_id {
-                        s.toggle_favorite(id, cx);
+                    if s.selected_track_indices.len() >= 2 {
+                        let selected = s.selected_tracks();
+                        let all_fav =
+                            !selected.is_empty() && selected.iter().all(|t| t.is_favorite);
+                        let ids: Vec<_> = selected.into_iter().map(|t| t.id).collect();
+                        s.set_favorites_batch(&ids, !all_fav, cx);
+                    } else {
+                        let list = s.active_track_list();
+                        let target_id = s
+                            .selected_track_index
+                            .and_then(|i| list.get(i).map(|t| t.id))
+                            .or_else(|| s.active_track.as_ref().map(|t| t.id));
+                        if let Some(id) = target_id {
+                            s.toggle_favorite(id, cx);
+                        }
+                    }
+                });
+            }
+            "delete" | "backspace" => {
+                self.state.update(cx, |s, cx| {
+                    if let Route::PlaylistDetail(pid) = s.route {
+                        let item_ids = s.selected_playlist_item_ids();
+                        if !item_ids.is_empty() {
+                            s.remove_playlist_items(pid, item_ids, cx);
+                        }
                     }
                 });
             }
@@ -546,25 +633,45 @@ impl Render for OrienShell {
             }
         };
 
-        let context_menu_el = state.context_menu.as_ref().map(|menu| {
-            let t = menu.track.clone();
-            let tid = t.id;
-            let fav_label = if t.is_favorite {
+        let context_menu_el = state.context_menu.as_ref().and_then(|menu| {
+            let first = menu.tracks.first()?.clone();
+            let is_multi = menu.tracks.len() > 1;
+            let count = menu.tracks.len();
+            let ids: Vec<_> = menu.tracks.iter().map(|t| t.id).collect();
+            let all_fav = menu.tracks.iter().all(|t| t.is_favorite);
+            let fav_label = if is_multi {
+                if all_fav {
+                    "Unfavorite Selected"
+                } else {
+                    "Favorite Selected"
+                }
+            } else if first.is_favorite {
                 "Remove from Favorites"
             } else {
                 "Add to Favorites"
             };
-            let fav_icon = if t.is_favorite {
+            let fav_icon = if all_fav {
                 Icon::HeartFilled
             } else {
                 Icon::Heart
             };
-            let album_id = AlbumId(format!("{}::{}", t.album_artist, t.album));
-            let artist_id = ArtistId(t.album_artist.clone());
-            let path_for_reveal = t.path.clone();
-            let t_loudness = t.clone();
-            let t_tags = t.clone();
-            let t_pl_summary = format!("{} - {}", t.artist, t.title);
+
+            let album_id = AlbumId(format!("{}::{}", first.album_artist, first.album));
+            let artist_id = ArtistId(first.album_artist.clone());
+            let path_for_reveal = first.path.clone();
+            let tracks_play = menu.tracks.clone();
+            let tracks_loudness = menu.tracks.clone();
+            let tracks_tags = menu.tracks.clone();
+            let single_track_tags = first.clone();
+            let ids_next = ids.clone();
+            let ids_q = ids.clone();
+            let ids_pl = ids.clone();
+            let ids_fav = ids;
+            let pl_summary = if is_multi {
+                format!("{count} tracks selected")
+            } else {
+                format!("{} - {}", first.artist, first.title)
+            };
 
             let e_play = entity.clone();
             let e_next = entity.clone();
@@ -575,28 +682,44 @@ impl Render for OrienShell {
             let e_art = entity.clone();
             let e_loudness = entity.clone();
             let e_tags = entity.clone();
+            let e_rm_pl = entity.clone();
             let e_dismiss = entity.clone();
 
-            ContextMenu::new(menu.position)
-                .action("ctx-play", "Play Now", Some(Icon::Play), move |_, _, cx| {
-                    e_play.update(cx, |s, cx| {
-                        s.play_tracks_at(std::slice::from_ref(&t), 0, cx)
-                    });
-                })
+            let mut ctx_menu = ContextMenu::new(menu.position)
+                .action(
+                    "ctx-play",
+                    if is_multi {
+                        format!("Play {count} Selected")
+                    } else {
+                        "Play Now".to_string()
+                    },
+                    Some(Icon::Play),
+                    move |_, _, cx| {
+                        e_play.update(cx, |s, cx| s.play_selected_tracks(&tracks_play, cx));
+                    },
+                )
                 .action(
                     "ctx-next",
-                    "Play Next",
+                    if is_multi {
+                        format!("Play {count} Next")
+                    } else {
+                        "Play Next".to_string()
+                    },
                     Some(Icon::Next),
                     move |_, _, cx| {
-                        e_next.update(cx, |s, cx| s.play_next_track(tid, cx));
+                        e_next.update(cx, |s, cx| s.play_next_tracks(&ids_next, cx));
                     },
                 )
                 .action(
                     "ctx-queue",
-                    "Add to Queue",
+                    if is_multi {
+                        format!("Add {count} to Queue")
+                    } else {
+                        "Add to Queue".to_string()
+                    },
                     Some(Icon::Queue),
                     move |_, _, cx| {
-                        e_q.update(cx, |s, cx| s.enqueue_track(tid, cx));
+                        e_q.update(cx, |s, cx| s.enqueue_tracks(&ids_q, cx));
                     },
                 )
                 .action(
@@ -605,69 +728,121 @@ impl Render for OrienShell {
                     Some(Icon::Playlist),
                     move |_, win, cx| {
                         e_pl.update(cx, |s, cx| {
-                            s.open_add_to_playlist_modal(vec![tid], t_pl_summary.clone(), win, cx)
+                            s.open_add_to_playlist_modal(
+                                ids_pl.clone(),
+                                pl_summary.clone(),
+                                win,
+                                cx,
+                            )
                         });
                     },
                 )
                 .separator()
                 .action("ctx-fav", fav_label, Some(fav_icon), move |_, _, cx| {
-                    e_fav.update(cx, |s, cx| s.toggle_favorite(tid, cx));
-                })
-                .action(
-                    "ctx-alb",
-                    "Go to Album",
-                    Some(Icon::Albums),
-                    move |_, _, cx| {
-                        e_alb.update(cx, |s, cx| {
-                            s.set_route(Route::AlbumDetail(album_id.clone()), cx);
-                        });
-                    },
-                )
-                .action(
-                    "ctx-art",
-                    "Go to Artist",
-                    Some(Icon::Artists),
-                    move |_, _, cx| {
-                        e_art.update(cx, |s, cx| {
-                            s.set_route(Route::ArtistDetail(artist_id.clone()), cx);
-                        });
-                    },
-                )
+                    e_fav.update(cx, |s, cx| {
+                        if is_multi {
+                            s.set_favorites_batch(&ids_fav, !all_fav, cx);
+                        } else if let Some(&tid) = ids_fav.first() {
+                            s.toggle_favorite(tid, cx);
+                        }
+                    });
+                });
+
+            if !is_multi {
+                ctx_menu = ctx_menu
+                    .action(
+                        "ctx-alb",
+                        "Go to Album",
+                        Some(Icon::Albums),
+                        move |_, _, cx| {
+                            e_alb.update(cx, |s, cx| {
+                                s.set_route(Route::AlbumDetail(album_id.clone()), cx);
+                            });
+                        },
+                    )
+                    .action(
+                        "ctx-art",
+                        "Go to Artist",
+                        Some(Icon::Artists),
+                        move |_, _, cx| {
+                            e_art.update(cx, |s, cx| {
+                                s.set_route(Route::ArtistDetail(artist_id.clone()), cx);
+                            });
+                        },
+                    );
+            }
+
+            ctx_menu = ctx_menu
                 .separator()
                 .action(
                     "ctx-loudness",
-                    "Analyze Loudness",
+                    if is_multi {
+                        format!("Analyze Loudness ({count})")
+                    } else {
+                        "Analyze Loudness".to_string()
+                    },
                     Some(Icon::Spectrum),
                     move |_, _, cx| {
                         e_loudness.update(cx, |s, cx| {
-                            s.analyze_track_loudness(t_loudness.clone(), cx);
+                            s.analyze_tracks_loudness(tracks_loudness.clone(), cx);
                         });
                     },
                 )
                 .action(
                     "ctx-properties",
-                    "Properties / Edit Tags...",
+                    if is_multi {
+                        format!("Edit Tags ({count})...")
+                    } else {
+                        "Properties / Edit Tags...".to_string()
+                    },
                     Some(Icon::Info),
                     move |_, win, cx| {
                         e_tags.update(cx, |s, cx| {
-                            s.open_track_tag_editor(t_tags.clone(), win, cx);
+                            if is_multi {
+                                s.open_selection_tag_editor(tracks_tags.clone(), win, cx);
+                            } else {
+                                s.open_track_tag_editor(single_track_tags.clone(), win, cx);
+                            }
                         });
                     },
-                )
-                .action(
+                );
+
+            if !is_multi {
+                ctx_menu = ctx_menu.action(
                     "ctx-reveal",
                     "Reveal in File Explorer",
                     Some(Icon::FolderOpen),
                     move |_, _, _| {
                         reveal_in_file_manager(&path_for_reveal);
                     },
-                )
-                .on_dismiss(move |_, cx| {
-                    e_dismiss.update(cx, |s, cx| {
-                        s.context_menu = None;
-                        cx.notify();
-                    });
-                })
+                );
+            }
+
+            if let Some((pid, item_ids)) = menu.playlist_removal.clone()
+                && !item_ids.is_empty()
+            {
+                ctx_menu = ctx_menu.separator().action(
+                    "ctx-rm-playlist",
+                    if is_multi {
+                        format!("Remove {count} from Playlist")
+                    } else {
+                        "Remove from Playlist".to_string()
+                    },
+                    Some(Icon::Trash),
+                    move |_, _, cx| {
+                        e_rm_pl.update(cx, |s, cx| {
+                            s.remove_playlist_items(pid, item_ids.clone(), cx);
+                        });
+                    },
+                );
+            }
+
+            Some(ctx_menu.on_dismiss(move |_, cx| {
+                e_dismiss.update(cx, |s, cx| {
+                    s.context_menu = None;
+                    cx.notify();
+                });
+            }))
         });
 
         let drop_accent = theme.accent_primary;
@@ -691,8 +866,13 @@ impl Render for OrienShell {
             .flex_col()
             .relative()
             .when(!state.is_fullscreen, |el| {
+                let e_upd = entity.clone();
                 el.child(
                     Titlebar::new("Orien")
+                        .update_badge(state.visible_update_badge())
+                        .on_open_update(move |_, _, cx| {
+                            e_upd.update(cx, |s, cx| s.open_update_modal(cx));
+                        })
                         .on_open_search(move |_, win, cx| {
                             e_search.update(cx, |s, cx| s.open_command_palette(win, cx));
                         })
@@ -794,8 +974,19 @@ impl Render for OrienShell {
             .when(state.playlist_modal.is_some(), |el| {
                 el.child(playlist_modal::render_playlist_modal(state, entity, cx))
             })
+            .when(state.lyrics_search_modal.is_some(), |el| {
+                el.child(lyrics_search_modal::render_lyrics_search_modal(
+                    state, entity, cx,
+                ))
+            })
             .when(state.tag_editor.is_some(), |el| {
                 el.child(tag_editor_modal::render_tag_editor_modal(state, entity, cx))
+            })
+            .when(state.show_update_modal, |el| {
+                el.child(update_modal::render_update_modal(state, entity, cx))
+            })
+            .when(state.show_shortcuts_modal, |el| {
+                el.child(shortcuts_modal::render_shortcuts_modal(state, entity, cx))
             })
             .when(state.show_command_palette, |el| {
                 el.child(command_palette::render_command_palette(state, entity, cx))

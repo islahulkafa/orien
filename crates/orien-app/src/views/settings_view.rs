@@ -1,12 +1,13 @@
-use crate::state::{AppState, DspPopoverTab, SettingsTab};
+use crate::state::{AppState, DspPopoverTab, SettingsTab, UpdateUiState};
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, div, px, relative,
 };
 use orien_core::{
     Bs2bPreset, BufferProfile, DitherMode, EqMode, HotkeyAction, OutputMode, ReplayGainMode,
-    ThemeMode,
+    ResamplerProfile, ThemeMode, VisualizerStyle,
 };
+use orien_library::ScanPhase;
 use orien_ui::{Button, Icon, Slider, Theme, ToggleSwitch};
 
 pub fn render_settings_view(
@@ -45,6 +46,7 @@ pub fn render_settings_view(
     for (idx, root) in state.config.library_roots.iter().enumerate() {
         let e_rm = entity.clone();
         let path_buf = root.clone();
+        let is_online = root.exists() && root.is_dir();
         let path_str: SharedString = root.to_string_lossy().to_string().into();
         root_rows.push(
             div()
@@ -61,10 +63,32 @@ pub fn render_settings_view(
                 .gap(px(12.0))
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(theme.text_primary)
-                        .truncate()
-                        .child(path_str),
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.text_primary)
+                                .truncate()
+                                .child(path_str),
+                        )
+                        .when(!is_online, |el| {
+                            el.child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(theme.surface_elevated)
+                                    .border_1()
+                                    .border_color(theme.border_subtle)
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text_muted)
+                                    .child("Offline"),
+                            )
+                        }),
                 )
                 .child(
                     Button::new(("rm-root", idx), "Remove").on_click(move |_, _, cx| {
@@ -149,6 +173,11 @@ pub fn render_settings_view(
         let e = entity.clone();
         let label: SharedString = format!("{} ({} Hz)", dev.name, dev.default_sample_rate).into();
 
+        let has_profile = state.config.device_profiles.contains_key(&dev.name);
+        let cap_summary: Option<SharedString> = state
+            .device_capabilities
+            .get(&dev.name)
+            .map(|c| c.format_summary().into());
         device_rows.push(
             div()
                 .id(("settings-dev", idx))
@@ -158,6 +187,7 @@ pub fn render_settings_view(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .cursor_pointer()
                 .bg(if is_selected {
                     theme.surface_active
@@ -172,18 +202,55 @@ pub fn render_settings_view(
                 })
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(if is_selected {
-                            theme.text_primary
-                        } else {
-                            theme.text_secondary
-                        })
-                        .truncate()
-                        .child(label),
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(if is_selected {
+                                    theme.text_primary
+                                } else {
+                                    theme.text_secondary
+                                })
+                                .truncate()
+                                .child(label),
+                        )
+                        .when_some(cap_summary, |el, summary| {
+                            el.child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text_muted)
+                                    .truncate()
+                                    .child(summary),
+                            )
+                        }),
                 )
-                .when(is_selected, |el| {
-                    el.child(Icon::Check.svg(13.0, theme.text_primary))
-                }),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .when(has_profile, |el| {
+                            el.child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(theme.surface_base)
+                                    .border_1()
+                                    .border_color(theme.border_subtle)
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text_muted)
+                                    .child("Profile"),
+                            )
+                        })
+                        .when(is_selected, |el| {
+                            el.child(Icon::Check.svg(13.0, theme.text_primary))
+                        }),
+                ),
         );
     }
 
@@ -274,12 +341,16 @@ pub fn render_settings_view(
                 )
                 .child(tab_bar)
                 .when(active_tab == SettingsTab::Library, |el| {
+                    let e_full_scan = entity.clone();
+                    let e_cancel_scan = entity.clone();
+                    let is_scanning = state.scan_progress.is_some();
                     el.child(
                         section("Music Library")
                             .children(root_rows)
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(px(8.0))
                                     .child(
@@ -289,14 +360,119 @@ pub fn render_settings_view(
                                                 e_add.update(cx, |s, cx| s.add_music_folder(cx));
                                             }),
                                     )
-                                    .child(Button::new("settings-rescan", "Rescan Library").on_click(
-                                        move |_, _, cx| {
-                                            e_scan.update(cx, |s, cx| {
-                                                s.trigger_scan();
-                                                cx.notify();
-                                            });
-                                        },
-                                    )),
+                                    .when(!is_scanning, |row| {
+                                        row.child(
+                                            Button::new("settings-rescan", "Rescan Library")
+                                                .on_click(move |_, _, cx| {
+                                                    e_scan.update(cx, |s, cx| {
+                                                        s.trigger_scan();
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new(
+                                                "settings-full-rescan",
+                                                "Force Full Rescan",
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                e_full_scan.update(cx, |s, cx| {
+                                                    s.trigger_force_full_scan(cx);
+                                                });
+                                            }),
+                                        )
+                                    })
+                                    .when(is_scanning, |row| {
+                                        row.child(
+                                            Button::new("settings-cancel-scan", "Cancel").on_click(
+                                                move |_, _, cx| {
+                                                    e_cancel_scan
+                                                        .update(cx, |s, cx| s.cancel_scan(cx));
+                                                },
+                                            ),
+                                        )
+                                    }),
+                            )
+                            .when_some(state.scan_progress.as_ref(), |sec, prog| {
+                                let status: SharedString = match prog.phase {
+                                    ScanPhase::Discovering => "Discovering audio files...".into(),
+                                    ScanPhase::Scanning => format!(
+                                        "Scanning {}/{} ({} unchanged)",
+                                        prog.scanned, prog.total, prog.unchanged
+                                    )
+                                    .into(),
+                                    ScanPhase::Finalizing => "Finalizing and pruning removed files...".into(),
+                                    ScanPhase::Cancelled => "Cancelling scan...".into(),
+                                    ScanPhase::Done => "Scan complete".into(),
+                                };
+                                let pct = if prog.total > 0 {
+                                    (prog.scanned as f32 / prog.total as f32).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                sec.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(5.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_secondary)
+                                                .child(status),
+                                        )
+                                        .when(prog.total > 0, |box_el| {
+                                            box_el.child(
+                                                div()
+                                                    .w_full()
+                                                    .h(px(4.0))
+                                                    .rounded(px(2.0))
+                                                    .bg(theme.surface_base)
+                                                    .overflow_hidden()
+                                                    .child(
+                                                        div()
+                                                            .h_full()
+                                                            .w(relative(pct))
+                                                            .bg(theme.accent_primary),
+                                                    ),
+                                            )
+                                        }),
+                                )
+                            })
+                            .when(
+                                state.scan_progress.is_none()
+                                    && state.last_scan_summary.is_some(),
+                                |sec, | {
+                                    let sum = state
+                                        .last_scan_summary
+                                        .as_ref()
+                                        .expect("checked is_some");
+                                    let secs = sum.elapsed_ms as f32 / 1_000.0;
+                                    let prefix = if sum.cancelled {
+                                        "Last scan cancelled"
+                                    } else {
+                                        "Last scan"
+                                    };
+                                    let offline_note = if sum.offline_roots > 0 {
+                                        format!(
+                                            ", {} offline folder(s) preserved",
+                                            sum.offline_roots
+                                        )
+                                    } else {
+                                        String::new()
+                                    };
+                                    let summary_text: SharedString = format!(
+                                        "{prefix} in {secs:.1}s: {} updated, {} removed, {} unchanged{offline_note}",
+                                        sum.added_or_updated, sum.removed, sum.unchanged
+                                    )
+                                    .into();
+                                    sec.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_muted)
+                                            .child(summary_text),
+                                    )
+                                },
                             ),
                     )
                 })
@@ -517,6 +693,48 @@ pub fn render_settings_view(
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_secondary)
+                                                .child("Resampler Quality"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_muted)
+                                                .child("Rubato FFT-Sinc anti-aliasing preset when sample rate conversion is needed (Blackman 512 / BlackmanHarris2 1024 / 4096)."),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(6.0))
+                                        .children(ResamplerProfile::ALL.into_iter().enumerate().map(
+                                            |(idx, profile)| {
+                                                let e = entity.clone();
+                                                Button::new(("resampler-profile", idx), profile.label())
+                                                    .primary(state.config.resampler_profile == profile)
+                                                    .on_click(move |_, _, cx| {
+                                                        e.update(cx, |s, cx| {
+                                                            s.set_resampler_profile(profile, cx)
+                                                        });
+                                                    })
+                                            },
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
                                 .child(
                                     div()
                                         .text_xs()
@@ -643,26 +861,50 @@ pub fn render_settings_view(
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.0))
-                                .child(
+                                .child({
+                                    let e_probe = entity.clone();
+                                    let probe_label: SharedString = if state.probing_dac_capabilities {
+                                        "Probing...".into()
+                                    } else {
+                                        "Probe DACs".into()
+                                    };
                                     div()
                                         .flex()
                                         .items_center()
                                         .justify_between()
+                                        .gap(px(8.0))
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .text_color(theme.text_secondary)
                                                 .child("Output Device"),
                                         )
-                                        .when_some(state.audio_status_notice.as_ref(), |el, msg| {
-                                            el.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.accent_primary)
-                                                    .child(msg.clone()),
-                                            )
-                                        }),
-                                )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .when_some(
+                                                    state.audio_status_notice.as_ref(),
+                                                    |el, msg| {
+                                                        el.child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(theme.text_primary)
+                                                                .child(msg.clone()),
+                                                        )
+                                                    },
+                                                )
+                                                .child(
+                                                    Button::new("settings-probe-dacs", probe_label)
+                                                        .on_click(move |_, _, cx| {
+                                                            e_probe.update(cx, |s, cx| {
+                                                                s.probe_dac_capabilities(cx);
+                                                            });
+                                                        }),
+                                                ),
+                                        )
+                                })
                                 .children(device_rows),
                         ),
                     )
@@ -837,6 +1079,186 @@ pub fn render_settings_view(
                                     ),
                             )
                     })
+                    .child({
+                        let e_prof_toggle = entity.clone();
+                        let profiles_enabled = state.config.enable_device_profiles;
+                        let active_dev = state.active_profile_device.clone();
+
+                        let profile_rows: Vec<_> = state
+                            .config
+                            .device_profiles
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, (dev_name, profile))| {
+                                let is_active = active_dev.as_deref() == Some(dev_name.as_str());
+                                let is_connected =
+                                    state.audio_devices.iter().any(|d| d.name == *dev_name);
+                                let status_text: &'static str = if is_active {
+                                    "Active"
+                                } else if is_connected {
+                                    "Connected"
+                                } else {
+                                    "Disconnected"
+                                };
+                                let summary: SharedString = profile.summary().into();
+                                let name_use = dev_name.clone();
+                                let name_reset = dev_name.clone();
+                                let name_del = dev_name.clone();
+                                let e_use = entity.clone();
+                                let e_reset = entity.clone();
+                                let e_del = entity.clone();
+
+                                div()
+                                    .id(("dev-profile-row", idx))
+                                    .px(px(10.0))
+                                    .py(px(8.0))
+                                    .rounded(px(6.0))
+                                    .bg(if is_active {
+                                        theme.surface_active
+                                    } else {
+                                        theme.surface_base
+                                    })
+                                    .border_1()
+                                    .border_color(if is_active {
+                                        theme.border_strong
+                                    } else {
+                                        theme.border_subtle
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(3.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .text_color(theme.text_primary)
+                                                            .truncate()
+                                                            .child(dev_name.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .px(px(6.0))
+                                                            .py(px(1.0))
+                                                            .rounded(px(4.0))
+                                                            .bg(theme.surface_elevated)
+                                                            .text_size(px(10.0))
+                                                            .text_color(if is_active {
+                                                                theme.accent_primary
+                                                            } else {
+                                                                theme.text_muted
+                                                            })
+                                                            .child(status_text),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.text_muted)
+                                                    .truncate()
+                                                    .child(summary),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .when(is_connected && !is_active, |el| {
+                                                el.child(
+                                                    Button::new(("dev-prof-use", idx), "Use")
+                                                        .on_click(move |_, _, cx| {
+                                                            e_use.update(cx, |s, cx| {
+                                                                s.select_audio_device(
+                                                                    Some(name_use.clone()),
+                                                                    cx,
+                                                                )
+                                                            });
+                                                        }),
+                                                )
+                                            })
+                                            .child(
+                                                Button::new(("dev-prof-reset", idx), "Reset")
+                                                    .on_click(move |_, _, cx| {
+                                                        e_reset.update(cx, |s, cx| {
+                                                            s.reset_device_profile(&name_reset, cx)
+                                                        });
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new(("dev-prof-del", idx), "Delete")
+                                                    .on_click(move |_, _, cx| {
+                                                        e_del.update(cx, |s, cx| {
+                                                            s.delete_device_profile(&name_del, cx)
+                                                        });
+                                                    }),
+                                            ),
+                                    )
+                            })
+                            .collect();
+
+                        section("Per-Device Audio Profiles")
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(16.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.text_secondary)
+                                                    .child("Auto-Switch Per-Device Profiles"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.text_muted)
+                                                    .child("Remembers volume, Output Mode, EQ, BS2B, dither, and buffer per device. New unseen devices start with safe neutral defaults (50% max volume)."),
+                                            ),
+                                    )
+                                    .child(
+                                        ToggleSwitch::new(
+                                            "settings-device-profiles-en",
+                                            profiles_enabled,
+                                        )
+                                        .on_toggle(move |_, _, cx| {
+                                            e_prof_toggle.update(cx, |s, cx| {
+                                                s.set_enable_device_profiles(
+                                                    !s.config.enable_device_profiles,
+                                                    cx,
+                                                )
+                                            });
+                                        }),
+                                    ),
+                            )
+                            .when(profile_rows.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.text_muted)
+                                        .child("No saved device profiles yet. Select or adjust an output device to create one."),
+                                )
+                            })
+                            .children(profile_rows)
+                    })
                 })
                 .when(active_tab == SettingsTab::Desktop, |el| {
                     el.child(
@@ -966,6 +1388,189 @@ pub fn render_settings_view(
                                 ),
                         ),
                     )
+                    .child({
+                        let e_check = entity.clone();
+                        let e_view_upd = entity.clone();
+                        let e_clear_skip = entity.clone();
+                        let e_startup = entity.clone();
+                        let e_beta = entity.clone();
+                        let current_ver = env!("CARGO_PKG_VERSION");
+
+                        let (status_text, is_checking, has_update): (SharedString, bool, bool) =
+                            match &state.update_state {
+                                UpdateUiState::Idle => (
+                                    format!("Current version: v{current_ver}").into(),
+                                    false,
+                                    false,
+                                ),
+                                UpdateUiState::Checking => (
+                                    "Checking GitHub Releases...".into(),
+                                    true,
+                                    false,
+                                ),
+                                UpdateUiState::UpToDate => (
+                                    format!("Up to date (v{current_ver})").into(),
+                                    false,
+                                    false,
+                                ),
+                                UpdateUiState::Available(info) => (
+                                    format!(
+                                        "Update available: {} (current v{current_ver})",
+                                        info.tag_name
+                                    )
+                                    .into(),
+                                    false,
+                                    true,
+                                ),
+                                UpdateUiState::Error(err) => (err.clone().into(), false, false),
+                            };
+
+                        section("Updates")
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(16.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.text_primary)
+                                                    .child("Orien Release Updates"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(if has_update {
+                                                        theme.accent_primary
+                                                    } else {
+                                                        theme.text_muted
+                                                    })
+                                                    .child(status_text),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .when_some(
+                                                state.config.update_check.skipped_version.as_ref(),
+                                                |el, skipped| {
+                                                    el.child(
+                                                        Button::new(
+                                                            "btn-upd-unskip",
+                                                            format!("Reset Skipped (v{skipped})"),
+                                                        )
+                                                        .on_click(move |_, _, cx| {
+                                                            e_clear_skip.update(cx, |s, cx| {
+                                                                s.clear_skipped_update_version(cx)
+                                                            });
+                                                        }),
+                                                    )
+                                                },
+                                            )
+                                            .when(has_update, |el| {
+                                                el.child(
+                                                    Button::new(
+                                                        "btn-upd-view-notes",
+                                                        "View Update",
+                                                    )
+                                                    .primary(true)
+                                                    .on_click(move |_, _, cx| {
+                                                        e_view_upd.update(cx, |s, cx| {
+                                                            s.open_update_modal(cx)
+                                                        });
+                                                    }),
+                                                )
+                                            })
+                                            .child(
+                                                Button::new(
+                                                    "btn-upd-check",
+                                                    if is_checking {
+                                                        "Checking..."
+                                                    } else {
+                                                        "Check for Updates"
+                                                    },
+                                                )
+                                                .on_click(move |_, _, cx| {
+                                                    e_check.update(cx, |s, cx| {
+                                                        s.check_for_updates_now(true, cx)
+                                                    });
+                                                }),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_secondary)
+                                            .child("Check for Updates on Startup"),
+                                    )
+                                    .child(
+                                        ToggleSwitch::new(
+                                            "toggle-upd-startup",
+                                            state.config.update_check.check_on_startup,
+                                        )
+                                        .on_toggle(move |_, _, cx| {
+                                            e_startup.update(cx, |s, cx| {
+                                                s.set_check_updates_on_startup(
+                                                    !s.config.update_check.check_on_startup,
+                                                    cx,
+                                                )
+                                            });
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.text_secondary)
+                                                    .child("Include Beta Pre-releases"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.text_muted)
+                                                    .child("Receive notifications for -beta releases in addition to stable releases."),
+                                            ),
+                                    )
+                                    .child(
+                                        ToggleSwitch::new(
+                                            "toggle-upd-beta",
+                                            state.config.update_check.include_prereleases,
+                                        )
+                                        .on_toggle(move |_, _, cx| {
+                                            e_beta.update(cx, |s, cx| {
+                                                s.set_include_beta_updates(
+                                                    !s.config.update_check.include_prereleases,
+                                                    cx,
+                                                )
+                                            });
+                                        }),
+                                    ),
+                            )
+                    })
                 })
                 .when(active_tab == SettingsTab::Hotkeys, |el| {
                     el.child(
@@ -1099,11 +1704,20 @@ pub fn render_settings_view(
                                         }),
                                 )
                         }))
-                        .child(
+                        .child({
+                            let e_view_shortcuts = entity.clone();
                             div()
                                 .flex()
-                                .justify_end()
+                                .items_center()
+                                .justify_between()
                                 .pt(px(4.0))
+                                .child(
+                                    Button::new("hotkey-view-shortcuts", "View App Shortcuts (?)")
+                                        .on_click(move |_, _, cx| {
+                                            e_view_shortcuts
+                                                .update(cx, |s, cx| s.open_shortcuts_modal(cx));
+                                        }),
+                                )
                                 .child(
                                     Button::new("hotkey-reset-defaults", "Reset Defaults")
                                         .on_click(move |_, _, cx| {
@@ -1111,8 +1725,8 @@ pub fn render_settings_view(
                                                 s.reset_hotkeys_to_default(cx);
                                             });
                                         }),
-                                ),
-                        ),
+                                )
+                        }),
                     )
                 })
                 .when(active_tab == SettingsTab::Integrations, |el| {
@@ -1472,7 +2086,64 @@ pub fn render_settings_view(
                                         });
                                     }),
                                 ),
-                        ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.text_secondary)
+                                        .child("Visualizer Style"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(6.0))
+                                        .children(VisualizerStyle::ALL.into_iter().enumerate().map(
+                                            |(idx, style)| {
+                                                let e = entity.clone();
+                                                Button::new(("vis-style", idx), style.label())
+                                                    .primary(state.config.visualizer_style == style)
+                                                    .on_click(move |_, _, cx| {
+                                                        e.update(cx, |s, cx| {
+                                                            s.set_visualizer_style(style, cx)
+                                                        });
+                                                    })
+                                            },
+                                        )),
+                                ),
+                        )
+                        .child({
+                            let e_np_meters = entity.clone();
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.text_secondary)
+                                        .child("Now Playing Audio Meters"),
+                                )
+                                .child(
+                                    ToggleSwitch::new(
+                                        "toggle-np-meters",
+                                        state.config.show_now_playing_meters,
+                                    )
+                                    .on_toggle(move |_, _, cx| {
+                                        e_np_meters.update(cx, |s, cx| {
+                                            s.set_show_now_playing_meters(
+                                                !s.config.show_now_playing_meters,
+                                                cx,
+                                            )
+                                        });
+                                    }),
+                                )
+                        }),
                     )
                 }),
         )

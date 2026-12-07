@@ -10,7 +10,7 @@ use orien_platform::{apply_window_icon, set_window_topmost};
 use orien_ui::{Icon, IconButton, Theme, format_duration_ms};
 use std::rc::Rc;
 
-type ExpandHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+type ExpandHandler = Rc<dyn Fn()>;
 
 pub struct MiniPlayerView {
     state: Entity<AppState>,
@@ -22,24 +22,29 @@ pub struct MiniPlayerView {
 impl MiniPlayerView {
     pub fn new(
         state: Entity<AppState>,
-        on_expand: impl Fn(&mut Window, &mut App) + 'static,
+        on_expand: impl Fn() + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let raw_hwnd = extract_hwnd(window);
-        window.defer(cx, move |_, _| {
+        cx.spawn(async move |_, _| {
             apply_window_icon(raw_hwnd);
             set_window_topmost(raw_hwnd, true);
-        });
+        })
+        .detach();
 
         let on_expand: ExpandHandler = Rc::new(on_expand);
         let on_close = Rc::clone(&on_expand);
         let state_close = state.clone();
-        window.on_window_should_close(cx, move |win, cx| {
+        window.on_window_should_close(cx, move |_win, cx| {
             state_close.update(cx, |s, _| {
                 s.mini_player_active = false;
             });
-            on_close(win, cx);
+            let on_close = Rc::clone(&on_close);
+            cx.spawn(async move |_| {
+                on_close();
+            })
+            .detach();
             true
         });
 
@@ -61,10 +66,12 @@ impl MiniPlayerView {
             cx.notify();
         });
         let on_expand = Rc::clone(&self.on_expand);
-        window.defer(cx, move |win, cx| {
-            on_expand(win, cx);
-            win.remove_window();
-        });
+        window
+            .spawn(cx, async move |cx| {
+                on_expand();
+                let _ = cx.update(|win, _| win.remove_window());
+            })
+            .detach();
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

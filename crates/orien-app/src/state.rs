@@ -1,38 +1,49 @@
 use crossbeam_channel::{Receiver, Sender};
-use gpui::{AppContext, Context, Entity, Pixels, Point, ScrollHandle, Task, Window, WindowBounds};
+use gpui::{
+    AppContext, Context, Entity, Pixels, Point, ScrollHandle, SharedString, Task,
+    UniformListScrollHandle, Window, WindowBounds,
+};
 use orien_audio::{
-    AudioCommand, AudioEngine, EngineEvent, LoudnessTrackStats, SPECTRUM_BANDS, SpectrumAnalyzer,
-    analyze_file_loudness, compute_album_gain_db, compute_waveform_peaks,
+    AudioCommand, AudioEngine, AudioMeter, EngineEvent, LoudnessTrackStats, OSCILLOSCOPE_SAMPLES,
+    SPECTRUM_BANDS, SpectrumAnalyzer, analyze_file_loudness, compute_album_gain_db,
+    compute_waveform_peaks, probe_output_capabilities,
 };
 use orien_core::{
-    AbLoop, Album, AlbumId, AlbumSort, Artist, ArtistId, ArtistSort, AudioDeviceInfo, Bs2bPreset,
-    BufferProfile, Config, DitherMode, EQ_BAND_COUNT, EqMode, EqPreset, FolderEntry,
-    GlobalHotkeysConfig, HotkeyAction, HotkeyBinding, Lyrics, OutputMode, ParametricBand,
-    ParametricFilterType, ParametricProfile, PlaybackQueue, PlaybackState, Playlist, PlaylistId,
-    ReplayGainMode, ScrobbleProvider, SessionState, SignalPath, ThemeMode, Track, TrackId,
-    WAVEFORM_BINS, format_equalizer_apo_txt, parse_equalizer_apo_txt,
+    AbLoop, Album, AlbumId, AlbumSort, Artist, ArtistId, ArtistSort, AudioDeviceInfo,
+    AudioMeterSnapshot, Bs2bPreset, BufferProfile, CachedLyrics, Config, DacCapabilities,
+    DeviceAudioProfile, DitherMode, EQ_BAND_COUNT, EqMode, EqPreset, FolderEntry,
+    GlobalHotkeysConfig, HotkeyAction, HotkeyBinding, LrcLibCandidate, LyricLine, Lyrics,
+    LyricsSource, OutputMode, ParametricBand, ParametricFilterType, ParametricProfile,
+    PlaybackQueue, PlaybackState, Playlist, PlaylistId, ReplayGainMode, ResamplerProfile,
+    ScrobbleProvider, SessionState, SignalPath, ThemeMode, Track, TrackId, VisualizerStyle,
+    WAVEFORM_BINS, active_lyric_index, effective_lyric_time_ms, format_equalizer_apo_txt,
+    parse_equalizer_apo_txt,
 };
 use orien_library::{
-    AlbumTagUpdate, ArtSize, ArtworkCache, ArtworkEdit, AudioFileDetails, LibraryService,
-    LibraryWatcher, PlaylistEntry, ScanProgress, SearchResults, TrackSort, TrackTagUpdate,
-    export_m3u8, import_m3u8, is_audio_file, probe_single_track, read_track_details,
-    resolve_lyrics_for_track, scan_library, write_album_batch_tags, write_replay_gain_tags,
-    write_track_tags,
+    AlbumTagUpdate, ArtSize, ArtworkCache, ArtworkEdit, AudioFileDetails, BatchTrackTagUpdate,
+    LibraryService, LibraryWatcher, PlaylistEntry, ScanOptions, ScanPhase, ScanProgress,
+    SearchResults, TrackSort, TrackTagUpdate, WatchBatch, apply_incremental_paths,
+    candidate_to_lyrics, export_m3u8, import_m3u8, is_audio_file, load_lyrics_from_file,
+    probe_single_track, read_track_details, resolve_lyrics_with_source, save_sidecar_lrc,
+    scan_library_incremental, search_lrclib, write_album_batch_tags, write_replay_gain_tags,
+    write_selection_batch_tags, write_track_tags,
 };
 use orien_platform::{
     AppPaths, DiscordActivity, DiscordRpcBridge, GlobalHotkeyBridge, IpcCommand, OsMediaBridge,
     OsMediaCommand, ScrobbleTracker, SingleInstanceGuard, SystemTrayBridge, TaskbarBridge,
-    TaskbarCommand, TrayCommand, apply_window_icon, is_file_associations_registered,
-    lastfm_get_session, lastfm_get_token, lookup_itunes_artwork_url, open_url_in_browser,
-    pick_artwork_image_file, pick_eq_export_file, pick_eq_import_file, pick_m3u_export_file,
-    pick_m3u_import_file, pick_music_folder, register_file_associations, submit_lastfm_now_playing,
+    TaskbarCommand, TrayCommand, UpdateCheckOutcome, UpdateReleaseInfo, apply_window_icon,
+    check_for_updates, is_file_associations_registered, lastfm_get_session, lastfm_get_token,
+    lookup_itunes_artwork_url, open_url_in_browser, pick_artwork_image_file, pick_eq_export_file,
+    pick_eq_import_file, pick_lrc_import_file, pick_m3u_export_file, pick_m3u_import_file,
+    pick_music_folder, register_file_associations, submit_lastfm_now_playing,
     submit_lastfm_scrobble, submit_listenbrainz_now_playing, submit_listenbrainz_scrobble,
     tray_channel, unix_now_secs, unregister_file_associations, validate_listenbrainz_token,
 };
 use orien_ui::{TextInput, Theme, create_text_input};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +59,23 @@ pub enum Route {
     PlaylistDetail(PlaylistId),
     NowPlaying,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderQueueAction {
+    PlayNow,
+    PlayNext,
+    Enqueue,
+}
+
+#[derive(Debug, Clone)]
+pub struct LyricsSearchModalState {
+    pub target_track: Track,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub results: Vec<LrcLibCandidate>,
+    pub selected_index: Option<usize>,
+    pub request_seq: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +95,15 @@ pub enum PlaylistModalState {
 pub enum TagEditorTab {
     Tags,
     StreamInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateUiState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(UpdateReleaseInfo),
+    Error(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -109,7 +146,17 @@ impl SettingsTab {
 #[derive(Debug, Clone)]
 pub enum TagEditorTarget {
     Single(Box<Track>),
-    Album { tracks: Vec<Track> },
+    Album {
+        tracks: Vec<Track>,
+    },
+    Selection {
+        tracks: Vec<Track>,
+        initial_artist: String,
+        initial_album_artist: String,
+        initial_album: String,
+        initial_year: String,
+        initial_genre: String,
+    },
 }
 
 #[derive(Clone)]
@@ -133,8 +180,9 @@ pub struct TagEditorState {
 
 #[derive(Debug, Clone)]
 pub struct TrackContextMenu {
-    pub track: Track,
+    pub tracks: Vec<Track>,
     pub position: Point<Pixels>,
+    pub playlist_removal: Option<(PlaylistId, Vec<i64>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,12 +258,18 @@ pub struct AppState {
     pub view_filter_input: Entity<TextInput>,
     pub view_filter_query: String,
     pub selected_track_index: Option<usize>,
+    pub selected_track_indices: BTreeSet<usize>,
+    pub selection_anchor_index: Option<usize>,
     pub show_queue: bool,
     pub show_signal_popover: bool,
     pub show_eq_popover: bool,
     pub dsp_popover_tab: DspPopoverTab,
     pub show_sleep_popover: bool,
     pub show_command_palette: bool,
+    pub show_shortcuts_modal: bool,
+    pub show_update_modal: bool,
+    pub update_dismissed: bool,
+    pub update_state: UpdateUiState,
     pub context_menu: Option<TrackContextMenu>,
 
     pub sleep_timer: Option<SleepTimerState>,
@@ -226,12 +280,22 @@ pub struct AppState {
     pub active_track: Option<Track>,
     pub active_waveform: Vec<u8>,
     pub active_lyrics: Lyrics,
+    pub active_lyrics_source: LyricsSource,
+    pub active_lyrics_offset_ms: i64,
+    pub lyrics_status_notice: Option<String>,
+    pub lyrics_search_modal: Option<LyricsSearchModalState>,
+    pub lyrics_search_input: Entity<TextInput>,
     pub active_cover_hues: Option<[(f32, f32); 2]>,
     pub displayed_cover_hues: Option<[(f32, f32); 2]>,
     pub gradient_phase: f32,
     pub spectrum_bands: [f32; SPECTRUM_BANDS],
     spectrum_analyzer: SpectrumAnalyzer,
-    tap_scratch: Vec<f32>,
+    audio_meter: AudioMeter,
+    pub meter_snapshot: AudioMeterSnapshot,
+    pub osc_left: [f32; OSCILLOSCOPE_SAMPLES],
+    pub osc_right: [f32; OSCILLOSCOPE_SAMPLES],
+    tap_scratch: Vec<[f32; 2]>,
+    mono_tap_scratch: Vec<f32>,
     last_visual_frame: Option<Instant>,
     pub mini_player_active: bool,
     pub lyrics_scroll: ScrollHandle,
@@ -239,10 +303,15 @@ pub struct AppState {
     pub playback_state: PlaybackState,
     pub position_ms: u64,
     pub audio_devices: Vec<AudioDeviceInfo>,
+    pub device_capabilities: HashMap<String, DacCapabilities>,
+    pub probing_dac_capabilities: bool,
+    pub active_profile_device: Option<String>,
     pub audio_status_notice: Option<String>,
     pub scan_progress: Option<ScanProgress>,
+    pub last_scan_summary: Option<ScanProgress>,
     pub scan_rx: Option<Receiver<ScanProgress>>,
-    pub fs_change_rx: Option<Receiver<()>>,
+    scan_cancel: Option<Arc<AtomicBool>>,
+    pub fs_change_rx: Option<Receiver<WatchBatch>>,
     pub _watcher: Option<LibraryWatcher>,
 
     pub palette_input: Entity<TextInput>,
@@ -259,9 +328,21 @@ pub struct AppState {
     pub palette_results: SearchResults,
     pub palette_selected_index: usize,
     pub palette_scroll: ScrollHandle,
+    pub track_list_scroll: UniformListScrollHandle,
+    pub playlist_list_scroll: UniformListScrollHandle,
     _search_task: Option<Task<()>>,
     _bounds_save_task: Option<Task<()>>,
+    _playlist_notice_task: Option<Task<()>>,
+    _lyrics_notice_task: Option<Task<()>>,
     _tick_task: Option<Task<()>>,
+}
+
+pub fn schedule_toggle_fullscreen(window: &Window, cx: &gpui::App) {
+    window
+        .spawn(cx, async move |cx| {
+            let _ = cx.update(|win, _| win.toggle_fullscreen());
+        })
+        .detach();
 }
 
 impl AppState {
@@ -272,8 +353,28 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Self {
         let paths = AppPaths::resolve();
-        let config = Config::load_or_default(&paths.config_file).unwrap_or_default();
+        let mut config = Config::load_or_default(&paths.config_file).unwrap_or_default();
         Theme::apply(config.theme_mode, window, cx);
+
+        let audio_devices = AudioEngine::list_devices().unwrap_or_default();
+        let startup_device =
+            Self::resolve_device_name(config.output_device.as_deref(), &audio_devices);
+        if config.enable_device_profiles
+            && let Some(ref dev_name) = startup_device
+        {
+            if let Some(profile) = config.device_profiles.get(dev_name).cloned() {
+                profile.apply_to_config(&mut config);
+            } else if config.device_profiles.is_empty() {
+                let seeded = DeviceAudioProfile::capture_from_config(&config);
+                config.device_profiles.insert(dev_name.clone(), seeded);
+                let _ = config.save(&paths.config_file);
+            } else {
+                let seeded = DeviceAudioProfile::safe_neutral(config.volume);
+                seeded.apply_to_config(&mut config);
+                config.device_profiles.insert(dev_name.clone(), seeded);
+                let _ = config.save(&paths.config_file);
+            }
+        }
 
         let library =
             LibraryService::open(&paths.database_file).expect("failed to open library.db");
@@ -290,6 +391,7 @@ impl AppState {
             config.output_mode,
             config.dither_mode,
             config.buffer_profile,
+            config.resampler_profile,
             config.crossfade.clone(),
             config.shuffle,
         )
@@ -314,7 +416,6 @@ impl AppState {
         queue.set_shuffle(config.shuffle);
         queue.set_repeat(config.repeat);
 
-        let audio_devices = AudioEngine::list_devices().unwrap_or_default();
         let palette_input = create_text_input(cx, "Search tracks, albums, artists...");
         palette_input.update(cx, |input, _| {
             input.set_leading_icon(Some(orien_ui::Icon::Search))
@@ -325,6 +426,10 @@ impl AppState {
         });
         let eq_preset_input = create_text_input(cx, "New preset name...");
         let playlist_modal_input = create_text_input(cx, "Playlist name...");
+        let lyrics_search_input = create_text_input(cx, "Search artist & track title...");
+        lyrics_search_input.update(cx, |input, _| {
+            input.set_leading_icon(Some(orien_ui::Icon::Search))
+        });
 
         let lb_url_input = create_text_input(cx, "https://api.listenbrainz.org");
         lb_url_input.update(cx, |i, cx| {
@@ -408,12 +513,18 @@ impl AppState {
             view_filter_input,
             view_filter_query: String::new(),
             selected_track_index: None,
+            selected_track_indices: BTreeSet::new(),
+            selection_anchor_index: None,
             show_queue: false,
             show_signal_popover: false,
             show_eq_popover: false,
             dsp_popover_tab: DspPopoverTab::Equalizer,
             show_sleep_popover: false,
             show_command_palette: false,
+            show_shortcuts_modal: false,
+            show_update_modal: false,
+            update_dismissed: false,
+            update_state: UpdateUiState::Idle,
             context_menu: None,
             sleep_timer: None,
             ab_loop: None,
@@ -422,12 +533,22 @@ impl AppState {
             active_track: None,
             active_waveform: vec![32; WAVEFORM_BINS],
             active_lyrics: Lyrics::None,
+            active_lyrics_source: LyricsSource::None,
+            active_lyrics_offset_ms: 0,
+            lyrics_status_notice: None,
+            lyrics_search_modal: None,
+            lyrics_search_input,
             active_cover_hues: None,
             displayed_cover_hues: None,
             gradient_phase: 0.0,
             spectrum_bands: [0.0; SPECTRUM_BANDS],
             spectrum_analyzer: SpectrumAnalyzer::new(),
+            audio_meter: AudioMeter::new(),
+            meter_snapshot: AudioMeterSnapshot::default(),
+            osc_left: [0.0; OSCILLOSCOPE_SAMPLES],
+            osc_right: [0.0; OSCILLOSCOPE_SAMPLES],
             tap_scratch: Vec::with_capacity(4096),
+            mono_tap_scratch: Vec::with_capacity(4096),
             last_visual_frame: None,
             mini_player_active: false,
             lyrics_scroll: ScrollHandle::new(),
@@ -435,9 +556,14 @@ impl AppState {
             playback_state: PlaybackState::Stopped,
             position_ms: 0,
             audio_devices,
+            device_capabilities: HashMap::new(),
+            probing_dac_capabilities: false,
+            active_profile_device: startup_device,
             audio_status_notice: None,
             scan_progress: None,
+            last_scan_summary: None,
             scan_rx: None,
+            scan_cancel: None,
             fs_change_rx: None,
             _watcher: None,
             palette_input,
@@ -454,8 +580,12 @@ impl AppState {
             palette_results: SearchResults::default(),
             palette_selected_index: 0,
             palette_scroll: ScrollHandle::new(),
+            track_list_scroll: UniformListScrollHandle::new(),
+            playlist_list_scroll: UniformListScrollHandle::new(),
             _search_task: None,
             _bounds_save_task: None,
+            _playlist_notice_task: None,
+            _lyrics_notice_task: None,
             _tick_task: None,
         };
 
@@ -475,6 +605,14 @@ impl AppState {
             state.flush_scrobble_queue(cx);
         }
         state.start_ticker(cx);
+        state.probe_dac_capabilities(cx);
+        if state.config.update_check.check_on_startup {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = this.update(cx, |s, cx| s.check_for_updates_now(false, cx));
+            })
+            .detach();
+        }
         state
     }
 
@@ -758,22 +896,64 @@ impl AppState {
     }
 
     pub fn trigger_scan(&mut self) {
+        self.trigger_scan_with_options(false);
+    }
+
+    pub fn trigger_force_full_scan(&mut self, cx: &mut Context<Self>) {
+        self.trigger_scan_with_options(true);
+        cx.notify();
+    }
+
+    pub fn cancel_scan(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref cancel) = self.scan_cancel {
+            cancel.store(true, Ordering::Release);
+            if let Some(ref mut prog) = self.scan_progress {
+                prog.phase = ScanPhase::Cancelled;
+            }
+            cx.notify();
+        }
+    }
+
+    fn trigger_scan_with_options(&mut self, force_full: bool) {
+        if self.scan_rx.is_some() {
+            return;
+        }
         let roots = self.config.library_roots.clone();
         if roots.is_empty() {
             return;
         }
         let (tx, rx): (Sender<ScanProgress>, Receiver<ScanProgress>) =
             crossbeam_channel::unbounded();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
         self.scan_rx = Some(rx);
+        self.scan_cancel = Some(cancel);
+        self.scan_progress = Some(ScanProgress {
+            phase: ScanPhase::Discovering,
+            scanned: 0,
+            total: 0,
+            added_or_updated: 0,
+            removed: 0,
+            unchanged: 0,
+            offline_roots: 0,
+            elapsed_ms: 0,
+            finished: false,
+            cancelled: false,
+        });
 
-        let writer = self.library.writer_arc();
+        let lib = self.library.clone();
         let artwork = self.artwork.clone();
         std::thread::Builder::new()
             .name("orien-scanner".to_string())
             .spawn(move || {
-                if let Ok(mut guard) = writer.lock() {
-                    let _ = scan_library(&mut guard, &artwork, &roots, Some(&tx));
-                }
+                let _ = scan_library_incremental(
+                    &lib,
+                    &artwork,
+                    &roots,
+                    ScanOptions { force_full },
+                    &cancel_bg,
+                    Some(&tx),
+                );
             })
             .ok();
     }
@@ -805,12 +985,12 @@ impl AppState {
 
     pub fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_fullscreen = !self.is_fullscreen;
-        window.defer(cx, |win, _| win.toggle_fullscreen());
+        schedule_toggle_fullscreen(window, cx);
         cx.notify();
     }
 
     pub fn set_route(&mut self, route: Route, cx: &mut Context<Self>) {
-        self.selected_track_index = None;
+        self.clear_track_selection();
         if self.route != route {
             self.view_filter_query.clear();
             self.view_filter_input
@@ -918,6 +1098,7 @@ impl AppState {
     }
 
     pub fn navigate_folder(&mut self, dir: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.clear_track_selection();
         self.folder_current = dir.clone();
         let lib = self.library.clone();
         let roots = self.config.library_roots.clone();
@@ -950,16 +1131,169 @@ impl AppState {
         }
     }
 
+    pub fn perform_folder_action(
+        &mut self,
+        dir: PathBuf,
+        action: FolderQueueAction,
+        cx: &mut Context<Self>,
+    ) {
+        let lib = self.library.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(tracks) = cx
+                .background_executor()
+                .spawn(async move { lib.read(|db| db.query_folder_tracks_recursive(&dir)) })
+                .await
+            else {
+                return;
+            };
+            if tracks.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |s, cx| {
+                for t in &tracks {
+                    s.track_index.entry(t.id).or_insert_with(|| t.clone());
+                }
+                let ids: Vec<TrackId> = tracks.iter().map(|t| t.id).collect();
+                match action {
+                    FolderQueueAction::PlayNow => s.play_tracks_at(&tracks, 0, cx),
+                    FolderQueueAction::PlayNext => s.play_next_tracks(&ids, cx),
+                    FolderQueueAction::Enqueue => s.enqueue_tracks(&ids, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_shortcuts_modal(&mut self, cx: &mut Context<Self>) {
+        self.show_shortcuts_modal = true;
+        cx.notify();
+    }
+
+    pub fn close_shortcuts_modal(&mut self, cx: &mut Context<Self>) {
+        self.show_shortcuts_modal = false;
+        cx.notify();
+    }
+
     pub fn active_track_list(&self) -> Arc<Vec<Track>> {
         match &self.route {
-            Route::Tracks => Arc::clone(&self.tracks),
+            Route::Tracks => self.filtered_tracks(&self.tracks),
             Route::AlbumDetail(_) => Arc::clone(&self.album_detail_tracks),
             Route::ArtistDetail(_) => Arc::clone(&self.artist_tracks),
-            Route::Folders => Arc::clone(&self.folder_tracks),
-            Route::Favorites => Arc::clone(&self.favorite_tracks),
-            Route::RecentlyPlayed => Arc::clone(&self.recent_tracks),
+            Route::Folders => self.filtered_tracks(&self.folder_tracks),
+            Route::Favorites => self.filtered_tracks(&self.favorite_tracks),
+            Route::RecentlyPlayed => self.filtered_tracks(&self.recent_tracks),
+            Route::PlaylistDetail(_) => Arc::new(
+                self.playlist_detail_tracks
+                    .iter()
+                    .map(|e| e.track.clone())
+                    .collect(),
+            ),
             _ => Arc::new(Vec::new()),
         }
+    }
+
+    pub fn any_text_input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        [
+            &self.palette_input,
+            &self.view_filter_input,
+            &self.eq_preset_input,
+            &self.lb_url_input,
+            &self.lb_token_input,
+            &self.lfm_key_input,
+            &self.lfm_secret_input,
+            &self.discord_client_id_input,
+            &self.playlist_modal_input,
+            &self.lyrics_search_input,
+        ]
+        .into_iter()
+        .any(|inp| inp.read(cx).focus_handle.is_focused(window))
+    }
+
+    pub fn clear_track_selection(&mut self) {
+        self.selected_track_index = None;
+        self.selected_track_indices.clear();
+        self.selection_anchor_index = None;
+    }
+
+    pub fn select_track_row(&mut self, idx: usize, ctrl: bool, shift: bool, total: usize) {
+        select_row_in_set(
+            &mut self.selected_track_indices,
+            &mut self.selected_track_index,
+            &mut self.selection_anchor_index,
+            idx,
+            ctrl,
+            shift,
+            total,
+        );
+    }
+
+    pub fn prepare_context_menu_selection(&mut self, idx: usize, total: usize) {
+        prepare_context_menu_in_set(
+            &mut self.selected_track_indices,
+            &mut self.selected_track_index,
+            &mut self.selection_anchor_index,
+            idx,
+            total,
+        );
+    }
+
+    pub fn step_track_selection(
+        &mut self,
+        delta: isize,
+        shift: bool,
+        total: usize,
+    ) -> Option<usize> {
+        step_selection_in_set(
+            &mut self.selected_track_indices,
+            &mut self.selected_track_index,
+            &mut self.selection_anchor_index,
+            delta,
+            shift,
+            total,
+        )
+    }
+
+    pub fn select_all_visible_tracks(&mut self, cx: &mut Context<Self>) {
+        let len = self.active_track_list().len();
+        if len == 0 {
+            return;
+        }
+        self.selected_track_indices = (0..len).collect();
+        self.selected_track_index = Some(0);
+        self.selection_anchor_index = Some(0);
+        cx.notify();
+    }
+
+    pub fn selected_tracks(&self) -> Vec<Track> {
+        let list = self.active_track_list();
+        if !self.selected_track_indices.is_empty() {
+            return self
+                .selected_track_indices
+                .iter()
+                .filter_map(|&i| list.get(i).cloned())
+                .collect();
+        }
+        self.selected_track_index
+            .and_then(|i| list.get(i).cloned())
+            .into_iter()
+            .collect()
+    }
+
+    pub fn selected_playlist_item_ids(&self) -> Vec<i64> {
+        if !matches!(self.route, Route::PlaylistDetail(_)) {
+            return Vec::new();
+        }
+        if !self.selected_track_indices.is_empty() {
+            return self
+                .selected_track_indices
+                .iter()
+                .filter_map(|&i| self.playlist_detail_tracks.get(i).map(|e| e.item_id))
+                .collect();
+        }
+        self.selected_track_index
+            .and_then(|i| self.playlist_detail_tracks.get(i).map(|e| e.item_id))
+            .into_iter()
+            .collect()
     }
 
     pub fn play_tracks_at(&mut self, list: &[Track], index: usize, cx: &mut Context<Self>) {
@@ -1107,6 +1441,8 @@ impl AppState {
 
     fn load_lyrics_for_track(&mut self, track: &Track, cx: &mut Context<Self>) {
         self.active_lyrics = Lyrics::None;
+        self.active_lyrics_source = LyricsSource::None;
+        self.active_lyrics_offset_ms = 0;
         self.last_scrolled_lyric_idx = None;
         self.lyrics_scroll.set_offset(Point::default());
         let track_clone = track.clone();
@@ -1115,20 +1451,26 @@ impl AppState {
         let lib = self.library.clone();
 
         cx.spawn(async move |this, cx| {
-            let lyrics = cx
+            let entry = cx
                 .background_executor()
                 .spawn(async move {
                     if track_id.0 > 0
-                        && let Ok(Some(cached)) = lib.read(|db| db.get_cached_lyrics(track_id))
-                        && (cached != Lyrics::None || !allow_online)
+                        && let Ok(Some(cached)) =
+                            lib.read(|db| db.get_cached_lyrics_entry(track_id))
+                        && (cached.lyrics != Lyrics::None || !allow_online)
                     {
                         return cached;
                     }
-                    let resolved = resolve_lyrics_for_track(&track_clone, allow_online);
+                    let (lyrics, source) = resolve_lyrics_with_source(&track_clone, allow_online);
+                    let resolved = CachedLyrics {
+                        lyrics,
+                        source,
+                        offset_ms: 0,
+                    };
                     if track_id.0 > 0
                         && let Ok(db) = lib.write()
                     {
-                        let _ = db.save_cached_lyrics(track_id, &resolved);
+                        let _ = db.save_cached_lyrics_entry(track_id, &resolved);
                     }
                     resolved
                 })
@@ -1136,9 +1478,335 @@ impl AppState {
 
             let _ = this.update(cx, |state, cx| {
                 if state.active_track.as_ref().map(|t| t.id) == Some(track_id) {
-                    state.active_lyrics = lyrics;
+                    state.active_lyrics = entry.lyrics;
+                    state.active_lyrics_source = entry.source;
+                    state.active_lyrics_offset_ms = entry.offset_ms;
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn set_lyrics_status_notice(&mut self, message: String, cx: &mut Context<Self>) {
+        self.lyrics_status_notice = Some(message);
+        self._lyrics_notice_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            let _ = this.update(cx, |s, cx| {
+                s.lyrics_status_notice = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn persist_active_lyrics_entry(&self, track_id: TrackId, entry: CachedLyrics) {
+        if track_id.0 <= 0 {
+            return;
+        }
+        if let Ok(db) = self.library.write() {
+            let _ = db.save_cached_lyrics_entry(track_id, &entry);
+        }
+    }
+
+    pub fn nudge_lyrics_offset(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
+        if !matches!(self.active_lyrics, Lyrics::Synced(_)) {
+            return;
+        }
+        let new_offset = (self.active_lyrics_offset_ms + delta_ms).clamp(-30_000, 30_000);
+        if new_offset == self.active_lyrics_offset_ms {
+            return;
+        }
+        self.active_lyrics_offset_ms = new_offset;
+        self.last_scrolled_lyric_idx = None;
+        if let Some(track_id) = self.active_track.as_ref().map(|t| t.id)
+            && track_id.0 > 0
+            && let Ok(db) = self.library.write()
+        {
+            let _ = db.set_lyrics_offset(track_id, new_offset);
+        }
+        cx.notify();
+    }
+
+    pub fn reset_lyrics_offset(&mut self, cx: &mut Context<Self>) {
+        if self.active_lyrics_offset_ms == 0 {
+            return;
+        }
+        self.active_lyrics_offset_ms = 0;
+        self.last_scrolled_lyric_idx = None;
+        if let Some(track_id) = self.active_track.as_ref().map(|t| t.id)
+            && track_id.0 > 0
+            && let Ok(db) = self.library.write()
+        {
+            let _ = db.set_lyrics_offset(track_id, 0);
+        }
+        cx.notify();
+    }
+
+    pub fn open_lyrics_search_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(track) = self.active_track.clone() else {
+            return;
+        };
+        let query = if track.artist.trim().is_empty() {
+            track.title.clone()
+        } else {
+            format!("{} {}", track.artist.trim(), track.title.trim())
+        };
+        self.lyrics_search_input
+            .update(cx, |input, cx| input.set_text(query, cx));
+        let fh = self.lyrics_search_input.read(cx).focus_handle.clone();
+        fh.focus(window, cx);
+        self.lyrics_search_modal = Some(LyricsSearchModalState {
+            target_track: track,
+            loading: false,
+            error: None,
+            results: Vec::new(),
+            selected_index: None,
+            request_seq: 0,
+        });
+        self.run_lyrics_search(cx);
+    }
+
+    pub fn close_lyrics_search_modal(&mut self, cx: &mut Context<Self>) {
+        self.lyrics_search_modal = None;
+        cx.notify();
+    }
+
+    pub fn run_lyrics_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.lyrics_search_input.read(cx).text().trim().to_string();
+        let Some(ref mut modal) = self.lyrics_search_modal else {
+            return;
+        };
+        if query.is_empty() {
+            modal.loading = false;
+            modal.error = Some("Enter an artist or track title to search LRCLIB.".to_string());
+            modal.results.clear();
+            modal.selected_index = None;
+            cx.notify();
+            return;
+        }
+        modal.request_seq = modal.request_seq.wrapping_add(1);
+        let req_seq = modal.request_seq;
+        modal.loading = true;
+        modal.error = None;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { search_lrclib(&query) })
+                .await;
+            let _ = this.update(cx, |state, cx| {
+                let Some(ref mut modal) = state.lyrics_search_modal else {
+                    return;
+                };
+                if modal.request_seq != req_seq {
+                    return;
+                }
+                modal.loading = false;
+                match res {
+                    Ok(results) => {
+                        modal.selected_index = (!results.is_empty()).then_some(0);
+                        modal.results = results;
+                        modal.error = None;
+                    }
+                    Err(err) => {
+                        modal.error = Some(err);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_lyrics_search_candidate(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(ref mut modal) = self.lyrics_search_modal
+            && idx < modal.results.len()
+        {
+            modal.selected_index = Some(idx);
+            cx.notify();
+        }
+    }
+
+    pub fn apply_lyrics_search_candidate(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(ref modal) = self.lyrics_search_modal else {
+            return;
+        };
+        let Some(candidate) = modal.results.get(idx).cloned() else {
+            return;
+        };
+        let target_id = modal.target_track.id;
+        let lyrics = candidate_to_lyrics(&candidate);
+        if lyrics == Lyrics::None {
+            self.set_lyrics_status_notice("Candidate has no text lyrics.".to_string(), cx);
+            cx.notify();
+            return;
+        }
+        let entry = CachedLyrics {
+            lyrics: lyrics.clone(),
+            source: LyricsSource::LrcLib,
+            offset_ms: 0,
+        };
+        self.persist_active_lyrics_entry(target_id, entry);
+        if self.active_track.as_ref().map(|t| t.id) == Some(target_id) {
+            self.active_lyrics = lyrics;
+            self.active_lyrics_source = LyricsSource::LrcLib;
+            self.active_lyrics_offset_ms = 0;
+            self.last_scrolled_lyric_idx = None;
+            self.lyrics_scroll.set_offset(Point::default());
+        }
+        self.lyrics_search_modal = None;
+        self.set_lyrics_status_notice("Applied lyrics from LRCLIB".to_string(), cx);
+        cx.notify();
+    }
+
+    pub fn reload_local_lyrics(&mut self, cx: &mut Context<Self>) {
+        let Some(track) = self.active_track.clone() else {
+            return;
+        };
+        let track_id = track.id;
+        let lib = self.library.clone();
+        cx.spawn(async move |this, cx| {
+            let entry = cx
+                .background_executor()
+                .spawn(async move {
+                    let (lyrics, source) = resolve_lyrics_with_source(&track, false);
+                    let entry = CachedLyrics {
+                        lyrics,
+                        source,
+                        offset_ms: 0,
+                    };
+                    if track_id.0 > 0
+                        && let Ok(db) = lib.write()
+                    {
+                        let _ = db.save_cached_lyrics_entry(track_id, &entry);
+                    }
+                    entry
+                })
+                .await;
+            let _ = this.update(cx, |state, cx| {
+                if state.active_track.as_ref().map(|t| t.id) == Some(track_id) {
+                    state.active_lyrics = entry.lyrics.clone();
+                    state.active_lyrics_source = entry.source;
+                    state.active_lyrics_offset_ms = entry.offset_ms;
+                    state.last_scrolled_lyric_idx = None;
+                    state.lyrics_scroll.set_offset(Point::default());
+                    let msg = if entry.lyrics == Lyrics::None {
+                        "No local lyrics found"
+                    } else {
+                        "Reloaded local lyrics"
+                    };
+                    state.set_lyrics_status_notice(msg.to_string(), cx);
+                    state.lyrics_search_modal = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_lrc_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(track_id) = self.active_track.as_ref().map(|t| t.id) else {
+            return;
+        };
+        let lib = self.library.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = pick_lrc_import_file()?;
+                    Some(load_lyrics_from_file(&path))
+                })
+                .await;
+            let Some(load_res) = res else {
+                return;
+            };
+            let _ = this.update(cx, |state, cx| {
+                match load_res {
+                    Ok(lyrics) => {
+                        let entry = CachedLyrics {
+                            lyrics: lyrics.clone(),
+                            source: LyricsSource::Imported,
+                            offset_ms: 0,
+                        };
+                        if track_id.0 > 0
+                            && let Ok(db) = lib.write()
+                        {
+                            let _ = db.save_cached_lyrics_entry(track_id, &entry);
+                        }
+                        if state.active_track.as_ref().map(|t| t.id) == Some(track_id) {
+                            state.active_lyrics = lyrics;
+                            state.active_lyrics_source = LyricsSource::Imported;
+                            state.active_lyrics_offset_ms = 0;
+                            state.last_scrolled_lyric_idx = None;
+                            state.lyrics_scroll.set_offset(Point::default());
+                            state.set_lyrics_status_notice("Imported lyrics file".to_string(), cx);
+                        }
+                    }
+                    Err(err) => {
+                        state.set_lyrics_status_notice(err, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_active_lyrics_sidecar(&mut self, cx: &mut Context<Self>) {
+        let Some(track) = self.active_track.clone() else {
+            return;
+        };
+        if self.active_lyrics == Lyrics::None {
+            return;
+        }
+        let track_id = track.id;
+        let lyrics = self.active_lyrics.clone();
+        let offset_ms = self.active_lyrics_offset_ms;
+        let baked_lyrics = match &lyrics {
+            Lyrics::Synced(lines) if offset_ms != 0 => Lyrics::Synced(
+                lines
+                    .iter()
+                    .map(|l| LyricLine {
+                        time_ms: effective_lyric_time_ms(l.time_ms, offset_ms),
+                        text: l.text.clone(),
+                    })
+                    .collect(),
+            ),
+            _ => lyrics.clone(),
+        };
+        let lib = self.library.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { save_sidecar_lrc(&track, &lyrics, offset_ms) })
+                .await;
+            let _ = this.update(cx, |state, cx| {
+                match res {
+                    Ok(_) => {
+                        let entry = CachedLyrics {
+                            lyrics: baked_lyrics.clone(),
+                            source: LyricsSource::SidecarLrc,
+                            offset_ms: 0,
+                        };
+                        if track_id.0 > 0
+                            && let Ok(db) = lib.write()
+                        {
+                            let _ = db.save_cached_lyrics_entry(track_id, &entry);
+                        }
+                        if state.active_track.as_ref().map(|t| t.id) == Some(track_id) {
+                            state.active_lyrics = baked_lyrics;
+                            state.active_lyrics_source = LyricsSource::SidecarLrc;
+                            state.active_lyrics_offset_ms = 0;
+                            state.last_scrolled_lyric_idx = None;
+                            state.set_lyrics_status_notice("Saved .lrc".to_string(), cx);
+                        }
+                    }
+                    Err(err) => {
+                        state.set_lyrics_status_notice(err, cx);
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -1164,15 +1832,58 @@ impl AppState {
         cx.notify();
     }
 
-    pub fn play_next_track(&mut self, track_id: TrackId, cx: &mut Context<Self>) {
-        self.queue.play_next(track_id);
+    pub fn set_favorites_batch(
+        &mut self,
+        track_ids: &[TrackId],
+        favorite: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let lib_ids: Vec<TrackId> = track_ids.iter().copied().filter(|id| id.0 > 0).collect();
+        if lib_ids.is_empty() {
+            return;
+        }
+        if let Ok(mut db) = self.library.write() {
+            if db.set_favorites_batch(&lib_ids, favorite).is_err() {
+                return;
+            }
+        } else {
+            return;
+        }
+        for &id in &lib_ids {
+            if let Some(t) = self.track_index.get_mut(&id) {
+                t.is_favorite = favorite;
+            }
+            if let Some(ref mut active) = self.active_track
+                && active.id == id
+            {
+                active.is_favorite = favorite;
+            }
+        }
+        self.reload_library_async(cx);
+        cx.notify();
+    }
+
+    pub fn play_selected_tracks(&mut self, tracks: &[Track], cx: &mut Context<Self>) {
+        if !tracks.is_empty() {
+            self.play_tracks_at(tracks, 0, cx);
+        }
+    }
+
+    pub fn play_next_tracks(&mut self, track_ids: &[TrackId], cx: &mut Context<Self>) {
+        if track_ids.is_empty() {
+            return;
+        }
+        self.queue.play_next_batch(track_ids);
         self.preload_next_in_engine();
         self.save_session();
         cx.notify();
     }
 
-    pub fn enqueue_track(&mut self, id: TrackId, cx: &mut Context<Self>) {
-        self.queue.enqueue(id);
+    pub fn enqueue_tracks(&mut self, track_ids: &[TrackId], cx: &mut Context<Self>) {
+        if track_ids.is_empty() {
+            return;
+        }
+        self.queue.enqueue_batch(track_ids);
         self.preload_next_in_engine();
         self.save_session();
         cx.notify();
@@ -1267,6 +1978,7 @@ impl AppState {
         self.config.muted = false;
         self.audio.send(AudioCommand::SetVolume(clamped));
         self.audio.send(AudioCommand::SetMuted(false));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1274,6 +1986,7 @@ impl AppState {
     pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         self.config.muted = !self.config.muted;
         self.audio.send(AudioCommand::SetMuted(self.config.muted));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1336,9 +2049,177 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn resolve_device_name(
+        preferred: Option<&str>,
+        devices: &[AudioDeviceInfo],
+    ) -> Option<String> {
+        if let Some(name) = preferred {
+            if devices.is_empty() || devices.iter().any(|d| d.name == name) {
+                return Some(name.to_string());
+            }
+            return devices
+                .iter()
+                .find(|d| d.is_default)
+                .or_else(|| devices.first())
+                .map(|d| d.name.clone())
+                .or_else(|| Some(name.to_string()));
+        }
+        devices
+            .iter()
+            .find(|d| d.is_default)
+            .or_else(|| devices.first())
+            .map(|d| d.name.clone())
+    }
+
+    fn sync_active_device_profile(&mut self) {
+        if !self.config.enable_device_profiles {
+            return;
+        }
+        if let Some(ref dev_name) = self.active_profile_device {
+            self.config.device_profiles.insert(
+                dev_name.clone(),
+                DeviceAudioProfile::capture_from_config(&self.config),
+            );
+        }
+    }
+
+    fn send_apply_device_profile(&self, reopen_device: bool) {
+        self.audio.send(AudioCommand::ApplyDeviceProfile {
+            device_name: self.config.output_device.clone(),
+            reopen_device,
+            volume: self.config.volume,
+            muted: self.config.muted,
+            eq: self.config.eq.clone(),
+            dsp: self.config.dsp.clone(),
+            dither_mode: self.config.dither_mode,
+            buffer_profile: self.config.buffer_profile,
+            resampler_profile: self.config.resampler_profile,
+            output_mode: self.config.output_mode,
+        });
+    }
+
+    fn activate_device_profile(
+        &mut self,
+        target_name: String,
+        preferred_override: Option<Option<String>>,
+        reopen_device: bool,
+        hotplug_paused: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pref) = preferred_override {
+            self.config.output_device = pref;
+        }
+        if !self.config.enable_device_profiles {
+            self.active_profile_device = Some(target_name.clone());
+            if reopen_device {
+                self.audio.send(AudioCommand::SelectDevice(
+                    self.config.output_device.clone(),
+                ));
+            }
+            if let Some(paused) = hotplug_paused {
+                self.audio_status_notice = Some(if paused {
+                    self.discord_rpc.clear();
+                    format!("Switched to {target_name} (paused)")
+                } else {
+                    format!("Switched to {target_name}")
+                });
+            }
+            let _ = self.config.save(&self.paths.config_file);
+            cx.notify();
+            return;
+        }
+
+        if self.active_profile_device.as_deref() != Some(target_name.as_str()) {
+            self.sync_active_device_profile();
+        }
+
+        let (profile, created_new) =
+            if let Some(existing) = self.config.device_profiles.get(&target_name).cloned() {
+                (existing, false)
+            } else {
+                let seeded = DeviceAudioProfile::safe_neutral(self.config.volume);
+                self.config
+                    .device_profiles
+                    .insert(target_name.clone(), seeded.clone());
+                (seeded, true)
+            };
+
+        profile.apply_to_config(&mut self.config);
+        self.active_profile_device = Some(target_name.clone());
+        self.send_apply_device_profile(reopen_device);
+
+        self.audio_status_notice = Some(match (created_new, hotplug_paused) {
+            (true, Some(true)) => {
+                self.discord_rpc.clear();
+                format!("Created safe profile for {target_name} (paused)")
+            }
+            (true, _) => format!("Created safe profile for {target_name}"),
+            (false, Some(true)) => {
+                self.discord_rpc.clear();
+                format!("Loaded profile for {target_name} (paused)")
+            }
+            (false, _) => format!("Loaded profile for {target_name}"),
+        });
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
     pub fn select_audio_device(&mut self, device_name: Option<String>, cx: &mut Context<Self>) {
-        self.config.output_device = device_name.clone();
-        self.audio.send(AudioCommand::SelectDevice(device_name));
+        if let Some(target_name) =
+            Self::resolve_device_name(device_name.as_deref(), &self.audio_devices)
+        {
+            self.activate_device_profile(target_name, Some(device_name), true, None, cx);
+        } else {
+            self.config.output_device = device_name.clone();
+            self.audio.send(AudioCommand::SelectDevice(device_name));
+            let _ = self.config.save(&self.paths.config_file);
+            cx.notify();
+        }
+    }
+
+    pub fn set_enable_device_profiles(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.config.enable_device_profiles = enabled;
+        if enabled {
+            let resolved = Self::resolve_device_name(
+                self.config.output_device.as_deref(),
+                &self.audio_devices,
+            );
+            if let Some(target_name) = resolved {
+                self.active_profile_device = Some(target_name.clone());
+                if let Some(existing) = self.config.device_profiles.get(&target_name).cloned() {
+                    existing.apply_to_config(&mut self.config);
+                    self.send_apply_device_profile(false);
+                    self.audio_status_notice = Some(format!("Loaded profile for {target_name}"));
+                } else {
+                    self.sync_active_device_profile();
+                }
+            }
+        }
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn reset_device_profile(&mut self, device_name: &str, cx: &mut Context<Self>) {
+        let neutral = DeviceAudioProfile::safe_neutral(self.config.volume);
+        self.config
+            .device_profiles
+            .insert(device_name.to_string(), neutral.clone());
+        if self.config.enable_device_profiles
+            && self.active_profile_device.as_deref() == Some(device_name)
+        {
+            neutral.apply_to_config(&mut self.config);
+            self.send_apply_device_profile(false);
+            self.audio_status_notice = Some(format!("Reset profile for {device_name}"));
+        }
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn delete_device_profile(&mut self, device_name: &str, cx: &mut Context<Self>) {
+        self.config.device_profiles.remove(device_name);
+        if self.active_profile_device.as_deref() == Some(device_name) {
+            self.audio_status_notice = Some(format!("Removed saved profile for {device_name}"));
+        }
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1520,32 +2401,46 @@ impl AppState {
         cx.notify();
     }
 
-    pub fn analyze_track_loudness(&mut self, track: Track, cx: &mut Context<Self>) {
-        if self.loudness_rx.is_some() {
+    pub fn analyze_tracks_loudness(&mut self, tracks: Vec<Track>, cx: &mut Context<Self>) {
+        if self.loudness_rx.is_some() || tracks.is_empty() {
             return;
         }
+        let total = tracks.len();
         let (tx, rx) = crossbeam_channel::unbounded();
         self.loudness_rx = Some(rx);
         self.loudness_progress = Some(LoudnessProgress {
             completed: 0,
-            total: 1,
+            total,
             finished: false,
         });
         let lib = self.library.clone();
         std::thread::spawn(move || {
-            if let Ok(stats) = analyze_file_loudness(&track.path)
+            use rayon::prelude::*;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            let done = AtomicUsize::new(0);
+            let updates: Vec<(TrackId, f32, Option<f32>, f32)> = tracks
+                .into_par_iter()
+                .filter_map(|track| {
+                    let res = analyze_file_loudness(&track.path).ok();
+                    let completed = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    let _ = tx.send(LoudnessProgress {
+                        completed,
+                        total,
+                        finished: false,
+                    });
+                    res.map(|s| (track.id, s.track_gain_db, None, s.sample_peak))
+                })
+                .collect();
+
+            if !updates.is_empty()
                 && let Ok(mut db) = lib.write()
             {
-                let _ = db.update_replay_gain_batch(&[(
-                    track.id,
-                    stats.track_gain_db,
-                    None,
-                    stats.sample_peak,
-                )]);
+                let _ = db.update_replay_gain_batch(&updates);
             }
             let _ = tx.send(LoudnessProgress {
-                completed: 1,
-                total: 1,
+                completed: total,
+                total,
                 finished: true,
             });
         });
@@ -1555,6 +2450,7 @@ impl AppState {
     pub fn set_eq_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.config.eq.enabled = enabled;
         self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1564,6 +2460,7 @@ impl AppState {
             self.config.eq.bands_db[index] = db.clamp(-12.0, 12.0);
             self.config.eq.active_preset = None;
             self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+            self.sync_active_device_profile();
             let _ = self.config.save(&self.paths.config_file);
             cx.notify();
         }
@@ -1573,6 +2470,7 @@ impl AppState {
         self.config.eq.preamp_db = db.clamp(-12.0, 12.0);
         self.config.eq.active_preset = None;
         self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1583,6 +2481,7 @@ impl AppState {
         self.config.eq.bands_db = preset.bands_db;
         self.config.eq.active_preset = Some(preset.name.clone());
         self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1592,6 +2491,7 @@ impl AppState {
         self.config.eq.bands_db = [0.0; EQ_BAND_COUNT];
         self.config.eq.active_preset = Some("Flat".to_string());
         self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1614,6 +2514,7 @@ impl AppState {
         self.eq_preset_input
             .update(cx, |input, cx| input.clear(window, cx));
         self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1632,6 +2533,7 @@ impl AppState {
         {
             self.config.eq.active_preset = None;
         }
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1644,6 +2546,7 @@ impl AppState {
     pub fn set_eq_mode(&mut self, mode: EqMode, cx: &mut Context<Self>) {
         self.config.eq.mode = mode;
         self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1652,6 +2555,7 @@ impl AppState {
         self.config.eq.parametric_preamp_db = db.clamp(-24.0, 12.0);
         self.config.eq.active_parametric_profile = None;
         self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1668,6 +2572,7 @@ impl AppState {
         });
         self.config.eq.active_parametric_profile = None;
         self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1677,6 +2582,7 @@ impl AppState {
             self.config.eq.parametric_bands.remove(idx);
             self.config.eq.active_parametric_profile = None;
             self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+            self.sync_active_device_profile();
             let _ = self.config.save(&self.paths.config_file);
             cx.notify();
         }
@@ -1687,6 +2593,7 @@ impl AppState {
             band.enabled = !band.enabled;
             self.config.eq.active_parametric_profile = None;
             self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+            self.sync_active_device_profile();
             let _ = self.config.save(&self.paths.config_file);
             cx.notify();
         }
@@ -1700,6 +2607,7 @@ impl AppState {
             }
             self.config.eq.active_parametric_profile = None;
             self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+            self.sync_active_device_profile();
             let _ = self.config.save(&self.paths.config_file);
             cx.notify();
         }
@@ -1710,6 +2618,7 @@ impl AppState {
             band.freq_hz = (band.freq_hz * factor).round().clamp(20.0, 20_000.0);
             self.config.eq.active_parametric_profile = None;
             self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+            self.sync_active_device_profile();
             let _ = self.config.save(&self.paths.config_file);
             cx.notify();
         }
@@ -1728,6 +2637,7 @@ impl AppState {
             band.gain_db = band.gain_db.clamp(-24.0, 24.0);
             self.config.eq.active_parametric_profile = None;
             self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+            self.sync_active_device_profile();
             let _ = self.config.save(&self.paths.config_file);
             cx.notify();
         }
@@ -1738,6 +2648,7 @@ impl AppState {
             band.q = (((band.q + delta_q) * 10.0).round() / 10.0).clamp(0.1, 20.0);
             self.config.eq.active_parametric_profile = None;
             self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+            self.sync_active_device_profile();
             let _ = self.config.save(&self.paths.config_file);
             cx.notify();
         }
@@ -1748,6 +2659,7 @@ impl AppState {
         self.config.eq.parametric_bands.clear();
         self.config.eq.active_parametric_profile = None;
         self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1763,6 +2675,7 @@ impl AppState {
         self.config.eq.parametric_bands = profile.bands.clone();
         self.config.eq.active_parametric_profile = Some(profile.name.clone());
         self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1785,6 +2698,7 @@ impl AppState {
         self.eq_preset_input
             .update(cx, |input, cx| input.clear(window, cx));
         self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1865,6 +2779,7 @@ impl AppState {
             self.config.eq.parametric_bands.len()
         ));
         self.audio.send(AudioCommand::SetEq(self.config.eq.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1903,6 +2818,7 @@ impl AppState {
         self.config.dsp.bypass_all = bypass;
         self.audio
             .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1911,6 +2827,7 @@ impl AppState {
         self.config.dsp.bs2b.enabled = enabled;
         self.audio
             .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1924,6 +2841,7 @@ impl AppState {
         }
         self.audio
             .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1934,6 +2852,7 @@ impl AppState {
         self.config.dsp.bs2b.cutoff_hz = cutoff_hz.clamp(300, 2_000);
         self.audio
             .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1944,6 +2863,7 @@ impl AppState {
         self.config.dsp.bs2b.feed_db = feed_db.clamp(1.0, 15.0);
         self.audio
             .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1952,6 +2872,7 @@ impl AppState {
         self.config.dsp.mono_downmix = mono;
         self.audio
             .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1961,6 +2882,7 @@ impl AppState {
         self.config.dsp.balance = if clamped.abs() < 0.025 { 0.0 } else { clamped };
         self.audio
             .send(AudioCommand::SetDsp(self.config.dsp.clone()));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1968,6 +2890,7 @@ impl AppState {
     pub fn set_output_mode(&mut self, mode: OutputMode, cx: &mut Context<Self>) {
         self.config.output_mode = mode;
         self.audio.send(AudioCommand::SetOutputMode(mode));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1975,6 +2898,7 @@ impl AppState {
     pub fn set_dither_mode(&mut self, mode: DitherMode, cx: &mut Context<Self>) {
         self.config.dither_mode = mode;
         self.audio.send(AudioCommand::SetDitherMode(mode));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
     }
@@ -1982,8 +2906,48 @@ impl AppState {
     pub fn set_buffer_profile(&mut self, profile: BufferProfile, cx: &mut Context<Self>) {
         self.config.buffer_profile = profile;
         self.audio.send(AudioCommand::SetBufferProfile(profile));
+        self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
+    }
+
+    pub fn set_resampler_profile(&mut self, profile: ResamplerProfile, cx: &mut Context<Self>) {
+        self.config.resampler_profile = profile;
+        self.audio.send(AudioCommand::SetResamplerProfile(profile));
+        self.sync_active_device_profile();
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn probe_dac_capabilities(&mut self, cx: &mut Context<Self>) {
+        if self.probing_dac_capabilities {
+            return;
+        }
+        self.probing_dac_capabilities = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let caps = cx
+                .background_executor()
+                .spawn(async move { probe_output_capabilities() })
+                .await;
+            let _ = this.update(cx, |state, cx| {
+                for (name, cap) in caps {
+                    if let Some(existing) = state.device_capabilities.get_mut(&name) {
+                        if cap.exclusive_available || !existing.exclusive_available {
+                            *existing = cap;
+                        } else if cap.shared_sample_rate.is_some() {
+                            existing.shared_sample_rate = cap.shared_sample_rate;
+                            existing.shared_bit_depth = cap.shared_bit_depth;
+                        }
+                    } else {
+                        state.device_capabilities.insert(name, cap);
+                    }
+                }
+                state.probing_dac_capabilities = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn set_crossfade_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -2032,9 +2996,32 @@ impl AppState {
         self.config.enable_visualizer = enabled;
         if !enabled {
             self.spectrum_bands = [0.0; SPECTRUM_BANDS];
+            self.osc_left = [0.0; OSCILLOSCOPE_SAMPLES];
+            self.osc_right = [0.0; OSCILLOSCOPE_SAMPLES];
         }
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
+    }
+
+    pub fn set_visualizer_style(&mut self, style: VisualizerStyle, cx: &mut Context<Self>) {
+        if self.config.visualizer_style != style {
+            self.config.visualizer_style = style;
+            let _ = self.config.save(&self.paths.config_file);
+            cx.notify();
+        }
+    }
+
+    pub fn cycle_visualizer_style(&mut self, cx: &mut Context<Self>) {
+        let next = self.config.visualizer_style.cycle();
+        self.set_visualizer_style(next, cx);
+    }
+
+    pub fn set_show_now_playing_meters(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.config.show_now_playing_meters != enabled {
+            self.config.show_now_playing_meters = enabled;
+            let _ = self.config.save(&self.paths.config_file);
+            cx.notify();
+        }
     }
 
     pub fn request_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2043,7 +3030,7 @@ impl AppState {
         }
         if self.is_fullscreen {
             self.is_fullscreen = false;
-            window.defer(cx, |win, _| win.toggle_fullscreen());
+            schedule_toggle_fullscreen(window, cx);
         }
         self.mini_player_active = true;
 
@@ -2062,36 +3049,39 @@ impl AppState {
             gpui::Bounds::centered(None, gpui::size(gpui::px(360.0), gpui::px(112.0)), cx)
         };
 
-        cx.defer(move |cx| {
-            let opts = gpui::WindowOptions {
-                window_bounds: Some(gpui::WindowBounds::Windowed(mini_bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("Orien Mini".into()),
-                    appears_transparent: true,
-                    traffic_light_position: None,
-                }),
-                is_resizable: false,
-                is_minimizable: false,
-                ..Default::default()
-            };
+        cx.spawn(async move |_, cx| {
+            cx.update(|cx| {
+                let opts = gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(mini_bounds)),
+                    titlebar: Some(gpui::TitlebarOptions {
+                        title: Some("Orien Mini".into()),
+                        appears_transparent: true,
+                        traffic_light_position: None,
+                    }),
+                    is_resizable: false,
+                    is_minimizable: false,
+                    ..Default::default()
+                };
 
-            cx.open_window(opts, move |mini_win, cx| {
-                mini_win.set_window_title("Orien Mini");
-                cx.new(|cx| {
-                    crate::views::mini_player::MiniPlayerView::new(
-                        state_entity,
-                        move |_w, _cx| {
-                            orien_platform::show_and_focus_window(main_hwnd);
-                        },
-                        mini_win,
-                        cx,
-                    )
+                cx.open_window(opts, move |mini_win, cx| {
+                    mini_win.set_window_title("Orien Mini");
+                    cx.new(|cx| {
+                        crate::views::mini_player::MiniPlayerView::new(
+                            state_entity,
+                            move || {
+                                orien_platform::show_and_focus_window(main_hwnd);
+                            },
+                            mini_win,
+                            cx,
+                        )
+                    })
                 })
-            })
-            .detach();
+                .detach();
+            });
 
             orien_platform::hide_window(main_hwnd);
-        });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -2137,6 +3127,60 @@ impl AppState {
         self.preload_next_in_engine();
         self.save_session();
         cx.notify();
+    }
+
+    pub fn clear_queue(&mut self, cx: &mut Context<Self>) {
+        self.queue.clear();
+        self.preload_next_in_engine();
+        self.save_session();
+        cx.notify();
+    }
+
+    pub fn remove_queue_item(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if self.queue.remove_at(idx).is_some() {
+            self.preload_next_in_engine();
+            self.save_session();
+            cx.notify();
+        }
+    }
+
+    pub fn insert_tracks_in_queue(
+        &mut self,
+        idx: usize,
+        track_ids: &[TrackId],
+        cx: &mut Context<Self>,
+    ) {
+        if track_ids.is_empty() {
+            return;
+        }
+        self.queue.insert_batch_at(idx, track_ids);
+        self.preload_next_in_engine();
+        self.save_session();
+        cx.notify();
+    }
+
+    pub fn clear_upcoming_queue(&mut self, cx: &mut Context<Self>) {
+        if self.queue.clear_upcoming() > 0 {
+            self.preload_next_in_engine();
+            self.save_session();
+            cx.notify();
+        }
+    }
+
+    pub fn shuffle_remaining_queue(&mut self, cx: &mut Context<Self>) {
+        if self.queue.shuffle_remaining() {
+            self.preload_next_in_engine();
+            self.save_session();
+            cx.notify();
+        }
+    }
+
+    pub fn deduplicate_queue(&mut self, cx: &mut Context<Self>) {
+        if self.queue.deduplicate() > 0 {
+            self.preload_next_in_engine();
+            self.save_session();
+            cx.notify();
+        }
     }
 
     pub fn open_create_playlist_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2338,10 +3382,80 @@ impl AppState {
         item_id: i64,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(mut db) = self.library.write() {
-            let _ = db.remove_playlist_item(playlist_id, item_id);
+        self.remove_playlist_items(playlist_id, vec![item_id], cx);
+    }
+
+    pub fn remove_playlist_items(
+        &mut self,
+        playlist_id: PlaylistId,
+        item_ids: Vec<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        if item_ids.is_empty() {
+            return;
         }
+        if let Ok(mut db) = self.library.write() {
+            let _ = db.remove_playlist_items(playlist_id, &item_ids);
+        }
+        self.clear_track_selection();
         self.reload_library_async(cx);
+        cx.notify();
+    }
+
+    fn set_playlist_status_notice(&mut self, message: String, cx: &mut Context<Self>) {
+        self.playlist_status_notice = Some(message);
+        self._playlist_notice_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            let _ = this.update(cx, |s, cx| {
+                s.playlist_status_notice = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn add_tracks_to_playlist_direct(
+        &mut self,
+        playlist_id: PlaylistId,
+        playlist_name: &str,
+        track_ids: &[TrackId],
+        cx: &mut Context<Self>,
+    ) {
+        let valid: Vec<TrackId> = track_ids.iter().copied().filter(|id| id.0 > 0).collect();
+        if valid.is_empty() {
+            return;
+        }
+        let added = self
+            .library
+            .write()
+            .ok()
+            .and_then(|mut db| db.add_tracks_to_playlist(playlist_id, &valid).ok())
+            .unwrap_or(0);
+        if added > 0 {
+            let noun = if added == 1 { "track" } else { "tracks" };
+            self.set_playlist_status_notice(format!("Added {added} {noun} to {playlist_name}"), cx);
+            self.reload_library_async(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn deduplicate_playlist(&mut self, playlist_id: PlaylistId, cx: &mut Context<Self>) {
+        let removed = self
+            .library
+            .write()
+            .ok()
+            .and_then(|mut db| db.deduplicate_playlist(playlist_id).ok())
+            .unwrap_or(0);
+        if removed > 0 {
+            let noun = if removed == 1 {
+                "duplicate"
+            } else {
+                "duplicates"
+            };
+            self.set_playlist_status_notice(format!("Removed {removed} {noun}"), cx);
+            self.clear_track_selection();
+            self.reload_library_async(cx);
+            cx.notify();
+        }
     }
 
     pub fn import_m3u_dialog(&mut self, cx: &mut Context<Self>) {
@@ -2370,11 +3484,12 @@ impl AppState {
                 .await;
             if let Ok((pid, imported, skipped)) = res {
                 let _ = this.update(cx, |s, cx| {
-                    s.playlist_status_notice = Some(if skipped > 0 {
+                    let msg = if skipped > 0 {
                         format!("Imported {imported} tracks ({skipped} missing)")
                     } else {
                         format!("Imported {imported} tracks")
-                    });
+                    };
+                    s.set_playlist_status_notice(msg, cx);
                     s.reload_library_async(cx);
                     s.set_route(Route::PlaylistDetail(pid), cx);
                 });
@@ -2415,7 +3530,7 @@ impl AppState {
                     .await;
                 if res.is_ok() {
                     let _ = this.update(cx, |s, cx| {
-                        s.playlist_status_notice = Some(format!("Exported {count} tracks"));
+                        s.set_playlist_status_notice(format!("Exported {count} tracks"), cx);
                         cx.notify();
                     });
                 }
@@ -2533,6 +3648,77 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn open_selection_tag_editor(
+        &mut self,
+        tracks: Vec<Track>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = tracks.first().cloned() else {
+            return;
+        };
+        let initial_artist = uniform_string(tracks.iter().map(|t| t.artist.as_str()));
+        let initial_album_artist = uniform_string(tracks.iter().map(|t| t.album_artist.as_str()));
+        let initial_album = uniform_string(tracks.iter().map(|t| t.album.as_str()));
+        let initial_year = uniform_opt_string(tracks.iter().map(|t| t.year.map(|y| y.to_string())));
+        let initial_genre = uniform_opt_string(
+            tracks
+                .iter()
+                .map(|t| t.genre.as_deref().map(str::to_string)),
+        );
+
+        let title_in = create_text_input(cx, "Track title");
+        let artist_in = create_text_input(cx, "Artist (mixed — leave blank to keep)");
+        let album_artist_in = create_text_input(cx, "Album artist (mixed — leave blank to keep)");
+        let album_in = create_text_input(cx, "Album (mixed — leave blank to keep)");
+        let track_num_in = create_text_input(cx, "Track #");
+        let disc_num_in = create_text_input(cx, "Disc #");
+        let year_in = create_text_input(cx, "Year (mixed — leave blank to keep)");
+        let genre_in = create_text_input(cx, "Genre (mixed — leave blank to keep)");
+
+        artist_in.update(cx, |i, cx| i.set_text(initial_artist.clone(), cx));
+        album_artist_in.update(cx, |i, cx| i.set_text(initial_album_artist.clone(), cx));
+        album_in.update(cx, |i, cx| i.set_text(initial_album.clone(), cx));
+        year_in.update(cx, |i, cx| i.set_text(initial_year.clone(), cx));
+        genre_in.update(cx, |i, cx| i.set_text(initial_genre.clone(), cx));
+
+        let fh = artist_in.read(cx).focus_handle.clone();
+        fh.focus(window, cx);
+
+        let all_same_art = tracks.iter().all(|t| t.art_hash == first.art_hash);
+        let preview_art_path = if all_same_art {
+            self.artwork_path_for(&first, ArtSize::Large)
+        } else {
+            None
+        };
+
+        self.tag_editor = Some(TagEditorState {
+            target: TagEditorTarget::Selection {
+                tracks,
+                initial_artist,
+                initial_album_artist,
+                initial_album,
+                initial_year,
+                initial_genre,
+            },
+            tab: TagEditorTab::Tags,
+            title: title_in,
+            artist: artist_in,
+            album_artist: album_artist_in,
+            album: album_in,
+            track_number: track_num_in,
+            disc_number: disc_num_in,
+            year: year_in,
+            genre: genre_in,
+            artwork_edit: ArtworkEdit::Keep,
+            preview_art_path,
+            details: None,
+            status_msg: None,
+            saving: false,
+        });
+        cx.notify();
+    }
+
     pub fn close_tag_editor(&mut self, cx: &mut Context<Self>) {
         self.tag_editor = None;
         cx.notify();
@@ -2603,7 +3789,10 @@ impl AppState {
         let active_path = self.active_track.as_ref().map(|t| t.path.clone());
         let touches_active = match (&target, active_path.as_ref()) {
             (TagEditorTarget::Single(t), Some(ap)) => &t.path == ap,
-            (TagEditorTarget::Album { tracks }, Some(ap)) => tracks.iter().any(|t| &t.path == ap),
+            (TagEditorTarget::Album { tracks }, Some(ap))
+            | (TagEditorTarget::Selection { tracks, .. }, Some(ap)) => {
+                tracks.iter().any(|t| &t.path == ap)
+            }
             _ => false,
         };
         let was_playing = self.playback_state == PlaybackState::Playing;
@@ -2617,7 +3806,7 @@ impl AppState {
         let artwork = self.artwork.clone();
         let target_paths: Vec<PathBuf> = match &target {
             TagEditorTarget::Single(t) => vec![t.path.clone()],
-            TagEditorTarget::Album { tracks, .. } => {
+            TagEditorTarget::Album { tracks } | TagEditorTarget::Selection { tracks, .. } => {
                 tracks.iter().map(|t| t.path.clone()).collect()
             }
         };
@@ -2656,6 +3845,51 @@ impl AppState {
                             &artwork_edit,
                             &artwork,
                         )?,
+                        TagEditorTarget::Selection {
+                            initial_artist,
+                            initial_album_artist,
+                            initial_album,
+                            initial_year,
+                            initial_genre,
+                            ..
+                        } => {
+                            let cur_year = year.map(|y| y.to_string()).unwrap_or_default();
+                            let cur_genre = genre.clone().unwrap_or_default();
+                            let batch = BatchTrackTagUpdate {
+                                artist: if artist.trim() != initial_artist.trim() {
+                                    Some(artist)
+                                } else {
+                                    None
+                                },
+                                album_artist: if album_artist.trim() != initial_album_artist.trim()
+                                {
+                                    Some(album_artist)
+                                } else {
+                                    None
+                                },
+                                album: if album.trim() != initial_album.trim() {
+                                    Some(album)
+                                } else {
+                                    None
+                                },
+                                year: if cur_year.trim() != initial_year.trim() {
+                                    Some(year)
+                                } else {
+                                    None
+                                },
+                                genre: if cur_genre.trim() != initial_genre.trim() {
+                                    Some(genre)
+                                } else {
+                                    None
+                                },
+                            };
+                            write_selection_batch_tags(
+                                &target_paths,
+                                &batch,
+                                &artwork_edit,
+                                &artwork,
+                            )?
+                        }
                     };
                     if let Ok(mut db) = lib.write() {
                         db.upsert_tracks_batch(&rows)?;
@@ -2924,9 +4158,12 @@ impl AppState {
     }
 
     pub fn step_visual_frame(&mut self) -> bool {
-        let active_view =
+        let now_playing_active =
             !self.mini_player_active && (self.is_fullscreen || self.route == Route::NowPlaying);
-        if !active_view {
+        let meters_active =
+            self.show_signal_popover || (now_playing_active && self.config.show_now_playing_meters);
+        let visualizer_active = now_playing_active && self.config.enable_visualizer;
+        if !now_playing_active && !self.show_signal_popover {
             self.last_visual_frame = None;
             return false;
         }
@@ -2940,53 +4177,87 @@ impl AppState {
 
         let mut keep_animating = false;
 
-        match (self.displayed_cover_hues, self.active_cover_hues) {
-            (_, None) => {
-                self.displayed_cover_hues = None;
-            }
-            (None, Some(target)) => {
-                self.displayed_cover_hues = Some(target);
-            }
-            (Some(cur), Some(target)) => {
-                let alpha = 1.0 - (-dt / 0.16).exp();
-                let mut next = cur;
-                let mut changed = false;
-                for i in 0..2 {
-                    let dh = (target[i].0 - cur[i].0 + 0.5).rem_euclid(1.0) - 0.5;
-                    let ds = target[i].1 - cur[i].1;
-                    if dh.abs() > 0.002 || ds.abs() > 0.002 {
-                        next[i].0 = lerp_hue_circular(cur[i].0, target[i].0, alpha);
-                        next[i].1 = cur[i].1 + ds * alpha;
-                        changed = true;
-                    } else {
-                        next[i] = target[i];
+        if now_playing_active {
+            match (self.displayed_cover_hues, self.active_cover_hues) {
+                (_, None) => {
+                    self.displayed_cover_hues = None;
+                }
+                (None, Some(target)) => {
+                    self.displayed_cover_hues = Some(target);
+                }
+                (Some(cur), Some(target)) => {
+                    let alpha = 1.0 - (-dt / 0.16).exp();
+                    let mut next = cur;
+                    let mut changed = false;
+                    for i in 0..2 {
+                        let dh = (target[i].0 - cur[i].0 + 0.5).rem_euclid(1.0) - 0.5;
+                        let ds = target[i].1 - cur[i].1;
+                        if dh.abs() > 0.002 || ds.abs() > 0.002 {
+                            next[i].0 = lerp_hue_circular(cur[i].0, target[i].0, alpha);
+                            next[i].1 = cur[i].1 + ds * alpha;
+                            changed = true;
+                        } else {
+                            next[i] = target[i];
+                        }
+                    }
+                    self.displayed_cover_hues = Some(next);
+                    if changed {
+                        keep_animating = true;
                     }
                 }
-                self.displayed_cover_hues = Some(next);
-                if changed {
-                    keep_animating = true;
-                }
+            }
+
+            if self.config.enable_animated_gradient && self.playback_state == PlaybackState::Playing
+            {
+                self.gradient_phase = (self.gradient_phase + dt * 0.72) % std::f32::consts::TAU;
+                keep_animating = true;
             }
         }
 
-        if self.config.enable_animated_gradient && self.playback_state == PlaybackState::Playing {
-            self.gradient_phase = (self.gradient_phase + dt * 0.72) % std::f32::consts::TAU;
-            keep_animating = true;
-        }
-
-        if self.config.enable_visualizer && self.playback_state == PlaybackState::Playing {
+        let need_tap =
+            (meters_active || visualizer_active) && self.playback_state == PlaybackState::Playing;
+        if need_tap {
             let tap_sr = self.audio.drain_audio_tap(&mut self.tap_scratch);
             let has_new = !self.tap_scratch.is_empty();
-            if has_new {
-                let samples = std::mem::take(&mut self.tap_scratch);
-                self.spectrum_analyzer.push_samples(&samples);
-                self.tap_scratch = samples;
+            if meters_active || self.config.visualizer_style == VisualizerStyle::StereoOscilloscope
+            {
+                self.meter_snapshot =
+                    self.audio_meter
+                        .process_frames(&self.tap_scratch, tap_sr, dt);
+                if self.config.visualizer_style == VisualizerStyle::StereoOscilloscope {
+                    self.audio_meter
+                        .oscilloscope_slices(&mut self.osc_left, &mut self.osc_right);
+                }
             }
-            self.spectrum_bands = self.spectrum_analyzer.compute_bands_dt(tap_sr, has_new, dt);
+            if visualizer_active
+                && self.config.visualizer_style != VisualizerStyle::StereoOscilloscope
+            {
+                if has_new {
+                    self.mono_tap_scratch.clear();
+                    self.mono_tap_scratch
+                        .extend(self.tap_scratch.iter().map(|&[l, r]| (l + r) * 0.5));
+                    self.spectrum_analyzer.push_samples(&self.mono_tap_scratch);
+                }
+                self.spectrum_bands = self.spectrum_analyzer.compute_bands_dt(tap_sr, has_new, dt);
+            }
             keep_animating = true;
-        } else if self.spectrum_bands.iter().any(|&v| v > 0.0) {
-            self.spectrum_bands = self.spectrum_analyzer.decay_step();
-            keep_animating = true;
+        } else {
+            if self.spectrum_bands.iter().any(|&v| v > 0.0) {
+                self.spectrum_bands = self.spectrum_analyzer.decay_step();
+                keep_animating = true;
+            }
+            if self.meter_snapshot.peak_l_db > -59.5
+                || self.meter_snapshot.peak_r_db > -59.5
+                || self.meter_snapshot.peak_hold_l_db > -59.5
+                || self.meter_snapshot.peak_hold_r_db > -59.5
+                || self.meter_snapshot.momentary_lufs > -69.5
+                || self.osc_left.iter().any(|&s| s.abs() > 0.002)
+            {
+                self.meter_snapshot = self.audio_meter.decay_step(dt);
+                self.audio_meter
+                    .oscilloscope_slices(&mut self.osc_left, &mut self.osc_right);
+                keep_animating = true;
+            }
         }
 
         if !keep_animating {
@@ -3008,8 +4279,9 @@ impl AppState {
 
                 let ok = this.update(cx, |state, cx| {
                     let mut dirty = false;
-                    if state.mini_player_active
-                        || (!state.is_fullscreen && state.route != Route::NowPlaying)
+                    if !state.show_signal_popover
+                        && (state.mini_player_active
+                            || (!state.is_fullscreen && state.route != Route::NowPlaying))
                     {
                         let _ = state.audio.drain_audio_tap(&mut state.tap_scratch);
                     }
@@ -3061,13 +4333,18 @@ impl AppState {
 
                     if (state.is_fullscreen || state.route == Route::NowPlaying)
                         && let Lyrics::Synced(ref lines) = state.active_lyrics
-                        && let Some(idx) =
-                            lines.iter().rposition(|l| l.time_ms <= state.position_ms)
-                        && state.last_scrolled_lyric_idx != Some(idx)
+                        && !lines.is_empty()
                     {
-                        state.lyrics_scroll.scroll_to_item(idx);
-                        state.last_scrolled_lyric_idx = Some(idx);
-                        dirty = true;
+                        let idx = active_lyric_index(
+                            lines,
+                            state.position_ms,
+                            state.active_lyrics_offset_ms,
+                        );
+                        if state.last_scrolled_lyric_idx != Some(idx) {
+                            state.lyrics_scroll.scroll_to_item(idx);
+                            state.last_scrolled_lyric_idx = Some(idx);
+                            dirty = true;
+                        }
                     }
 
                     while let Some(ev) = state.audio.try_recv_event() {
@@ -3118,20 +4395,44 @@ impl AppState {
                             }
                             EngineEvent::DevicesUpdated(devices) => {
                                 state.audio_devices = devices;
+                                state.probe_dac_capabilities(cx);
+                                if state.config.enable_device_profiles
+                                    && state.config.output_device.is_none()
+                                    && state.config.output_mode == OutputMode::Exclusive
+                                    && state.playback_state != PlaybackState::Playing
+                                    && let Some(def) =
+                                        Self::resolve_device_name(None, &state.audio_devices)
+                                    && state.active_profile_device.as_deref() != Some(def.as_str())
+                                {
+                                    state.activate_device_profile(def, None, false, None, cx);
+                                }
                                 dirty = true;
                             }
                             EngineEvent::DeviceRecovered {
                                 device_name,
                                 paused,
                             } => {
-                                state.audio_status_notice = Some(if paused {
-                                    state.discord_rpc.clear();
-                                    format!("Switched to {device_name} (paused)")
-                                } else {
-                                    format!("Switched to {device_name}")
-                                });
                                 if let Ok(devs) = AudioEngine::list_devices() {
                                     state.audio_devices = devs;
+                                }
+                                if state.config.enable_device_profiles
+                                    && state.active_profile_device.as_deref()
+                                        != Some(device_name.as_str())
+                                {
+                                    state.activate_device_profile(
+                                        device_name,
+                                        None,
+                                        false,
+                                        Some(paused),
+                                        cx,
+                                    );
+                                } else {
+                                    state.audio_status_notice = Some(if paused {
+                                        state.discord_rpc.clear();
+                                        format!("Switched to {device_name} (paused)")
+                                    } else {
+                                        format!("Switched to {device_name}")
+                                    });
                                 }
                                 dirty = true;
                             }
@@ -3250,28 +4551,56 @@ impl AppState {
                     }
 
                     if let Some(ref rx) = state.scan_rx {
-                        let mut finished = false;
+                        let mut finished_prog: Option<ScanProgress> = None;
                         while let Ok(prog) = rx.try_recv() {
-                            finished = prog.finished;
+                            if prog.finished {
+                                finished_prog = Some(prog.clone());
+                            }
                             state.scan_progress = Some(prog);
                             dirty = true;
                         }
-                        if finished {
+                        if let Some(summary) = finished_prog {
+                            let changed = summary.added_or_updated > 0 || summary.removed > 0;
+                            state.last_scan_summary = Some(summary);
                             state.scan_rx = None;
                             state.scan_progress = None;
-                            state.reload_library_async(cx);
+                            state.scan_cancel = None;
+                            if changed {
+                                state.reload_library_async(cx);
+                            }
                             dirty = true;
                         }
                     }
 
-                    let mut fs_changed = false;
+                    let mut need_full_walk = false;
+                    let mut changed_paths: Vec<PathBuf> = Vec::new();
                     if let Some(ref rx) = state.fs_change_rx {
-                        while rx.try_recv().is_ok() {
-                            fs_changed = true;
+                        while let Ok(batch) = rx.try_recv() {
+                            if batch.full_rescan_needed {
+                                need_full_walk = true;
+                            }
+                            changed_paths.extend(batch.changed_paths);
                         }
                     }
-                    if fs_changed {
+                    if need_full_walk {
                         state.trigger_scan();
+                    } else if !changed_paths.is_empty() && state.scan_rx.is_none() {
+                        let lib = state.library.clone();
+                        let artwork = state.artwork.clone();
+                        let roots = state.config.library_roots.clone();
+                        cx.spawn(async move |this, cx| {
+                            if let Ok((up, rm)) = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    apply_incremental_paths(&lib, &artwork, &roots, &changed_paths)
+                                })
+                                .await
+                                && (up > 0 || rm > 0)
+                            {
+                                let _ = this.update(cx, |s, cx| s.reload_library_async(cx));
+                            }
+                        })
+                        .detach();
                     }
 
                     if dirty {
@@ -3327,6 +4656,7 @@ impl AppState {
             Route::Tracks
                 | Route::Albums
                 | Route::Artists
+                | Route::Folders
                 | Route::Favorites
                 | Route::RecentlyPlayed
         )
@@ -3335,12 +4665,14 @@ impl AppState {
     pub fn set_view_filter(&mut self, query: &str, cx: &mut Context<Self>) {
         if self.view_filter_query != query {
             self.view_filter_query = query.to_string();
+            self.clear_track_selection();
             cx.notify();
         }
     }
 
     pub fn clear_view_filter(&mut self, cx: &mut Context<Self>) {
         self.view_filter_query.clear();
+        self.clear_track_selection();
         self.view_filter_input
             .update(cx, |input, cx| input.set_text(String::new(), cx));
         cx.notify();
@@ -3394,6 +4726,116 @@ impl AppState {
             .cloned()
             .collect();
         Arc::new(filtered)
+    }
+
+    pub fn filtered_folder_entries(&self) -> Vec<FolderEntry> {
+        let q = self.view_filter_query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return self.folder_entries.as_ref().clone();
+        }
+        self.folder_entries
+            .iter()
+            .filter(|e| e.name.to_ascii_lowercase().contains(&q))
+            .cloned()
+            .collect()
+    }
+
+    pub fn visible_update_badge(&self) -> Option<SharedString> {
+        if self.update_dismissed {
+            return None;
+        }
+        if let UpdateUiState::Available(ref info) = self.update_state {
+            let skipped = self
+                .config
+                .update_check
+                .skipped_version
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&info.version));
+            if !skipped {
+                return Some(format!("Update {}", info.tag_name).into());
+            }
+        }
+        None
+    }
+
+    pub fn check_for_updates_now(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if matches!(self.update_state, UpdateUiState::Checking) {
+            return;
+        }
+        self.update_state = UpdateUiState::Checking;
+        if manual {
+            self.update_dismissed = false;
+        }
+        cx.notify();
+
+        let include_pre = self.config.update_check.include_prereleases;
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { check_for_updates(&current, include_pre) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.update_state = match outcome {
+                    UpdateCheckOutcome::UpToDate { .. } => UpdateUiState::UpToDate,
+                    UpdateCheckOutcome::UpdateAvailable(info) => UpdateUiState::Available(info),
+                    UpdateCheckOutcome::Failed(err) => {
+                        if manual {
+                            UpdateUiState::Error(err)
+                        } else {
+                            UpdateUiState::Idle
+                        }
+                    }
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_update_modal(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.update_state, UpdateUiState::Available(_)) {
+            self.show_update_modal = true;
+            cx.notify();
+        }
+    }
+
+    pub fn close_update_modal(&mut self, cx: &mut Context<Self>) {
+        self.show_update_modal = false;
+        cx.notify();
+    }
+
+    pub fn dismiss_update_pill(&mut self, cx: &mut Context<Self>) {
+        self.show_update_modal = false;
+        self.update_dismissed = true;
+        cx.notify();
+    }
+
+    pub fn skip_update_version(&mut self, version: &str, cx: &mut Context<Self>) {
+        self.config.update_check.skipped_version = Some(version.to_string());
+        self.show_update_modal = false;
+        self.update_dismissed = true;
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn clear_skipped_update_version(&mut self, cx: &mut Context<Self>) {
+        self.config.update_check.skipped_version = None;
+        self.update_dismissed = false;
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn set_check_updates_on_startup(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.config.update_check.check_on_startup = enabled;
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn set_include_beta_updates(&mut self, include: bool, cx: &mut Context<Self>) {
+        self.config.update_check.include_prereleases = include;
+        let _ = self.config.save(&self.paths.config_file);
+        self.check_for_updates_now(true, cx);
     }
 
     pub fn toggle_global_hotkeys(&mut self, cx: &mut Context<Self>) {
@@ -3867,6 +5309,137 @@ pub fn lerp_hue_circular(from: f32, to: f32, alpha: f32) -> f32 {
     (from + delta * alpha.clamp(0.0, 1.0)).rem_euclid(1.0)
 }
 
+fn uniform_string<'a>(mut iter: impl Iterator<Item = &'a str>) -> String {
+    let Some(first) = iter.next() else {
+        return String::new();
+    };
+    if iter.all(|v| v == first) {
+        first.to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn uniform_opt_string(mut iter: impl Iterator<Item = Option<String>>) -> String {
+    let Some(first) = iter.next() else {
+        return String::new();
+    };
+    if iter.all(|v| v == first) {
+        first.unwrap_or_default()
+    } else {
+        String::new()
+    }
+}
+
+pub fn select_row_in_set(
+    indices: &mut BTreeSet<usize>,
+    focused: &mut Option<usize>,
+    anchor: &mut Option<usize>,
+    idx: usize,
+    ctrl: bool,
+    shift: bool,
+    total: usize,
+) {
+    if idx >= total {
+        return;
+    }
+    if shift {
+        let start = anchor.unwrap_or(idx).min(total - 1);
+        let (lo, hi) = if start <= idx {
+            (start, idx)
+        } else {
+            (idx, start)
+        };
+        if !ctrl {
+            indices.clear();
+        }
+        for i in lo..=hi {
+            indices.insert(i);
+        }
+        *focused = Some(idx);
+        if anchor.is_none() {
+            *anchor = Some(start);
+        }
+    } else if ctrl {
+        if indices.contains(&idx) {
+            indices.remove(&idx);
+            *focused = indices.iter().next_back().copied();
+        } else {
+            indices.insert(idx);
+            *focused = Some(idx);
+        }
+        *anchor = Some(idx);
+    } else {
+        indices.clear();
+        indices.insert(idx);
+        *focused = Some(idx);
+        *anchor = Some(idx);
+    }
+}
+
+pub fn prepare_context_menu_in_set(
+    indices: &mut BTreeSet<usize>,
+    focused: &mut Option<usize>,
+    anchor: &mut Option<usize>,
+    idx: usize,
+    total: usize,
+) {
+    if idx >= total {
+        return;
+    }
+    if indices.contains(&idx) && !indices.is_empty() {
+        *focused = Some(idx);
+    } else {
+        indices.clear();
+        indices.insert(idx);
+        *focused = Some(idx);
+        *anchor = Some(idx);
+    }
+}
+
+pub fn step_selection_in_set(
+    indices: &mut BTreeSet<usize>,
+    focused: &mut Option<usize>,
+    anchor: &mut Option<usize>,
+    delta: isize,
+    shift: bool,
+    total: usize,
+) -> Option<usize> {
+    if total == 0 {
+        return None;
+    }
+    let next_idx = match *focused {
+        Some(cur) => (cur as isize + delta).clamp(0, (total - 1) as isize) as usize,
+        None => {
+            if delta >= 0 {
+                0
+            } else {
+                total - 1
+            }
+        }
+    };
+    if shift {
+        let start = anchor.or(*focused).unwrap_or(next_idx).min(total - 1);
+        let (lo, hi) = if start <= next_idx {
+            (start, next_idx)
+        } else {
+            (next_idx, start)
+        };
+        indices.clear();
+        for i in lo..=hi {
+            indices.insert(i);
+        }
+        *anchor = Some(start);
+        *focused = Some(next_idx);
+    } else {
+        indices.clear();
+        indices.insert(next_idx);
+        *anchor = Some(next_idx);
+        *focused = Some(next_idx);
+    }
+    Some(next_idx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3878,5 +5451,43 @@ mod tests {
 
         let step = lerp_hue_circular(0.10, 0.30, 0.5);
         assert!((step - 0.20).abs() < 1e-5);
+    }
+
+    #[test]
+    fn multi_select_gestures_and_context_menu_work() {
+        let mut set = BTreeSet::new();
+        let mut focused = None;
+        let mut anchor = None;
+
+        // Plain click
+        select_row_in_set(&mut set, &mut focused, &mut anchor, 2, false, false, 10);
+        assert_eq!(set.iter().copied().collect::<Vec<_>>(), vec![2]);
+        assert_eq!(focused, Some(2));
+        assert_eq!(anchor, Some(2));
+
+        // Shift+Click range 2..=5
+        select_row_in_set(&mut set, &mut focused, &mut anchor, 5, false, true, 10);
+        assert_eq!(set.iter().copied().collect::<Vec<_>>(), vec![2, 3, 4, 5]);
+        assert_eq!(focused, Some(5));
+
+        // Ctrl+Click toggles row 3 off and row 8 on
+        select_row_in_set(&mut set, &mut focused, &mut anchor, 3, true, false, 10);
+        select_row_in_set(&mut set, &mut focused, &mut anchor, 8, true, false, 10);
+        assert_eq!(set.iter().copied().collect::<Vec<_>>(), vec![2, 4, 5, 8]);
+
+        // Right-clicking inside selection preserves multi-selection
+        prepare_context_menu_in_set(&mut set, &mut focused, &mut anchor, 4, 10);
+        assert_eq!(set.iter().copied().collect::<Vec<_>>(), vec![2, 4, 5, 8]);
+        assert_eq!(focused, Some(4));
+
+        // Right-clicking outside selection collapses to that row
+        prepare_context_menu_in_set(&mut set, &mut focused, &mut anchor, 1, 10);
+        assert_eq!(set.iter().copied().collect::<Vec<_>>(), vec![1]);
+        assert_eq!(focused, Some(1));
+
+        // Shift+Down extends selection from anchor 1 -> 2
+        let next = step_selection_in_set(&mut set, &mut focused, &mut anchor, 1, true, 10);
+        assert_eq!(next, Some(2));
+        assert_eq!(set.iter().copied().collect::<Vec<_>>(), vec![1, 2]);
     }
 }

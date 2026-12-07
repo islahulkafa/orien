@@ -4,8 +4,11 @@ use crate::dsp::VolumeRamp;
 use crate::ring::{AtomicTelemetry, TrackBoundary};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
-use orien_core::{AudioDeviceInfo, BufferProfile, DitherMode, OutputMode, PlaybackState};
+use orien_core::{
+    AudioDeviceInfo, BufferProfile, DacCapabilities, DitherMode, OutputMode, PlaybackState,
+};
 use rtrb::{Consumer, Producer};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -21,9 +24,21 @@ pub struct OutputStreamHandle {
     pub sample_rate: u32,
     pub channels: u16,
     pub is_exclusive: bool,
+    pub exclusive_negotiated_from: Option<u32>,
     pub bit_depth: Option<u16>,
     pub buffer_ms: Option<f32>,
     pub fallback_reason: Option<String>,
+}
+
+pub fn probe_output_capabilities() -> HashMap<String, DacCapabilities> {
+    #[cfg(target_os = "windows")]
+    {
+        crate::wasapi_exclusive::probe_all_device_capabilities()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        HashMap::new()
+    }
 }
 
 pub fn list_output_devices() -> Result<Vec<AudioDeviceInfo>, AudioError> {
@@ -66,7 +81,7 @@ pub fn open_output_stream(
     target_channels: Option<u16>,
     mut pcm_rx: Consumer<f32>,
     mut boundary_rx: Consumer<TrackBoundary>,
-    mut tap_tx: Producer<f32>,
+    mut tap_tx: Producer<[f32; 2]>,
     telemetry: Arc<AtomicTelemetry>,
     ring_capacity_samples: usize,
     stream_broken: Arc<AtomicBool>,
@@ -87,13 +102,22 @@ pub fn open_output_stream(
             ring_capacity_samples,
             Arc::clone(&stream_broken),
         ) {
-            Ok((handle, device_name, sample_rate, channels, bit_depth, buffer_ms)) => {
+            Ok((
+                handle,
+                device_name,
+                sample_rate,
+                channels,
+                bit_depth,
+                buffer_ms,
+                exclusive_negotiated_from,
+            )) => {
                 return Ok(OutputStreamHandle {
                     _backend: StreamBackend::WasapiExclusive(handle),
                     device_name,
                     sample_rate,
                     channels,
                     is_exclusive: true,
+                    exclusive_negotiated_from,
                     bit_depth: Some(bit_depth),
                     buffer_ms: Some(buffer_ms),
                     fallback_reason: None,
@@ -213,6 +237,7 @@ pub fn open_output_stream(
         sample_rate,
         channels,
         is_exclusive: false,
+        exclusive_negotiated_from: None,
         bit_depth: None,
         buffer_ms: None,
         fallback_reason,
@@ -223,7 +248,7 @@ pub fn open_output_stream(
 fn next_frame_gain(
     pcm_rx: &mut Consumer<f32>,
     boundary_rx: &mut Consumer<TrackBoundary>,
-    tap_tx: &mut Producer<f32>,
+    tap_tx: &mut Producer<[f32; 2]>,
     pending_boundary: &mut Option<TrackBoundary>,
     consumed_stream_frames: &mut u64,
     telemetry: &AtomicTelemetry,
@@ -265,10 +290,12 @@ fn next_frame_gain(
         let _ = pcm_rx.pop();
     }
 
-    let pre_vol_mono = if ch_count >= 2 {
-        (frame[0] + frame[1]) * 0.5
+    let tap_sample = if !telemetry.is_muted() && telemetry.volume() > 0.001 {
+        let left = frame[0];
+        let right = if ch_count >= 2 { frame[1] } else { frame[0] };
+        [left, right]
     } else {
-        frame[0]
+        [0.0, 0.0]
     };
 
     let gain = ramp.next_gain();
@@ -276,11 +303,6 @@ fn next_frame_gain(
         *s *= gain;
     }
 
-    let tap_sample = if !telemetry.is_muted() && telemetry.volume() > 0.001 {
-        pre_vol_mono
-    } else {
-        0.0
-    };
     let _ = tap_tx.push(tap_sample);
 
     *consumed_stream_frames += 1;
@@ -333,7 +355,7 @@ pub(crate) fn fill_f32_buffer(
     channels: usize,
     pcm_rx: &mut Consumer<f32>,
     boundary_rx: &mut Consumer<TrackBoundary>,
-    tap_tx: &mut Producer<f32>,
+    tap_tx: &mut Producer<[f32; 2]>,
     pending_boundary: &mut Option<TrackBoundary>,
     consumed_stream_frames: &mut u64,
     telemetry: &AtomicTelemetry,
@@ -396,7 +418,7 @@ pub(crate) fn fill_i16_buffer(
     channels: usize,
     pcm_rx: &mut Consumer<f32>,
     boundary_rx: &mut Consumer<TrackBoundary>,
-    tap_tx: &mut Producer<f32>,
+    tap_tx: &mut Producer<[f32; 2]>,
     pending_boundary: &mut Option<TrackBoundary>,
     consumed_stream_frames: &mut u64,
     telemetry: &AtomicTelemetry,
@@ -464,7 +486,7 @@ pub(crate) fn fill_i32_buffer(
     valid_bits: u16,
     pcm_rx: &mut Consumer<f32>,
     boundary_rx: &mut Consumer<TrackBoundary>,
-    tap_tx: &mut Producer<f32>,
+    tap_tx: &mut Producer<[f32; 2]>,
     pending_boundary: &mut Option<TrackBoundary>,
     consumed_stream_frames: &mut u64,
     telemetry: &AtomicTelemetry,
@@ -532,7 +554,7 @@ pub(crate) fn fill_i24_packed_buffer(
     channels: usize,
     pcm_rx: &mut Consumer<f32>,
     boundary_rx: &mut Consumer<TrackBoundary>,
-    tap_tx: &mut Producer<f32>,
+    tap_tx: &mut Producer<[f32; 2]>,
     pending_boundary: &mut Option<TrackBoundary>,
     consumed_stream_frames: &mut u64,
     telemetry: &AtomicTelemetry,

@@ -71,17 +71,19 @@ pub fn render_artist_grid(
         .child(
             div()
                 .px(px(24.0))
-                .py(px(16.0))
+                .py(px(14.0))
                 .border_b_1()
                 .border_color(border)
                 .flex()
-                .items_center()
-                .justify_between()
+                .flex_col()
+                .gap(px(10.0))
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap(px(12.0))
+                        .justify_between()
+                        .gap(px(10.0))
                         .child(
                             div()
                                 .text_lg()
@@ -89,42 +91,50 @@ pub fn render_artist_grid(
                                 .text_color(text_primary)
                                 .child("Artists"),
                         )
+                        .child(render_quick_filter_bar(
+                            state,
+                            entity,
+                            total_artists,
+                            total_unfiltered,
+                            "artists",
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(sort_pill(
-                                    "art-sort-name",
-                                    "Name",
-                                    ArtistSort::NameAsc,
-                                    ArtistSort::NameDesc,
-                                    cur_sort.toggle_name(),
-                                ))
-                                .child(sort_pill(
-                                    "art-sort-albums",
-                                    "Albums",
-                                    ArtistSort::AlbumsAsc,
-                                    ArtistSort::AlbumsDesc,
-                                    cur_sort.toggle_albums(),
-                                ))
-                                .child(sort_pill(
-                                    "art-sort-tracks",
-                                    "Tracks",
-                                    ArtistSort::TracksAsc,
-                                    ArtistSort::TracksDesc,
-                                    cur_sort.toggle_tracks(),
-                                )),
-                        ),
-                )
-                .child(render_quick_filter_bar(
-                    state,
-                    entity,
-                    total_artists,
-                    total_unfiltered,
-                    "artists",
-                    cx,
-                )),
+                                .text_xs()
+                                .text_color(text_muted)
+                                .mr(px(2.0))
+                                .child("Sort:"),
+                        )
+                        .child(sort_pill(
+                            "art-sort-name",
+                            "Name",
+                            ArtistSort::NameAsc,
+                            ArtistSort::NameDesc,
+                            cur_sort.toggle_name(),
+                        ))
+                        .child(sort_pill(
+                            "art-sort-albums",
+                            "Albums",
+                            ArtistSort::AlbumsAsc,
+                            ArtistSort::AlbumsDesc,
+                            cur_sort.toggle_albums(),
+                        ))
+                        .child(sort_pill(
+                            "art-sort-tracks",
+                            "Tracks",
+                            ArtistSort::TracksAsc,
+                            ArtistSort::TracksDesc,
+                            cur_sort.toggle_tracks(),
+                        )),
+                ),
         )
         .child(if artists.is_empty() {
             div()

@@ -1,3 +1,4 @@
+pub mod audio_meter;
 pub mod button;
 pub mod context_menu;
 pub mod eq_curve;
@@ -9,6 +10,7 @@ pub mod toggle;
 pub mod vertical_slider;
 pub mod waveform;
 
+pub use audio_meter::AudioMeterPanel;
 pub use button::{Button, IconButton};
 pub use context_menu::ContextMenu;
 pub use eq_curve::EqCurveGraph;

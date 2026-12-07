@@ -4,9 +4,14 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, div,
     ease_out_quint, hsla, img, linear_color_stop, linear_gradient, px,
 };
-use orien_core::{AlbumId, ArtistId, Lyrics, PlaybackState, RepeatMode};
+use orien_core::{
+    AlbumId, ArtistId, Lyrics, PlaybackState, RepeatMode, active_lyric_index,
+    effective_lyric_time_ms,
+};
 use orien_library::{ArtSize, strip_inline_lrc_timestamps};
-use orien_ui::{Icon, IconButton, Slider, SpectrumBar, Theme, WaveformBar, format_duration_ms};
+use orien_ui::{
+    AudioMeterPanel, Icon, IconButton, Slider, SpectrumBar, Theme, WaveformBar, format_duration_ms,
+};
 use std::time::Duration;
 
 pub fn render_now_playing(
@@ -77,10 +82,8 @@ pub fn render_now_playing(
 
     let lyrics_el = match &state.active_lyrics {
         Lyrics::Synced(lines) => {
-            let active_idx = lines
-                .iter()
-                .rposition(|l| l.time_ms <= state.position_ms)
-                .unwrap_or(0);
+            let offset_ms = state.active_lyrics_offset_ms;
+            let active_idx = active_lyric_index(lines, state.position_ms, offset_ms);
 
             let mut rows = Vec::with_capacity(7);
             for offset in -3_isize..=3_isize {
@@ -92,15 +95,16 @@ pub fn render_now_playing(
 
                 let idx = target_idx as usize;
                 let line = &lines[idx];
-                let is_active = offset == 0 && state.position_ms >= line.time_ms;
+                let effective_ms = effective_lyric_time_ms(line.time_ms, offset_ms);
+                let is_active = offset == 0 && state.position_ms >= effective_ms;
                 let is_outgoing = offset == -1 && active_idx > 0;
                 let abs_dist = offset.unsigned_abs();
 
                 let e_seek = entity.clone();
-                let seek_ms = line.time_ms;
+                let seek_ms = effective_ms;
                 let cleaned = strip_inline_lrc_timestamps(&line.text);
                 let text: SharedString = if cleaned.is_empty() {
-                    "· · ·".into()
+                    "...".into()
                 } else {
                     cleaned.into()
                 };
@@ -228,8 +232,10 @@ pub fn render_now_playing(
             let hint = if state.config.enable_online_lyrics {
                 "No lyrics found locally or on LRCLIB for this track."
             } else {
-                "No local .lrc file or embedded lyrics found. You can enable online LRCLIB lookup in Settings."
+                "No local .lrc file or embedded lyrics found. You can search LRCLIB or import a .lrc file."
             };
+            let e_empty_search = entity.clone();
+            let e_empty_import = entity.clone();
             div()
                 .flex_1()
                 .h_full()
@@ -237,7 +243,7 @@ pub fn render_now_playing(
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(8.0))
+                .gap(px(10.0))
                 .px(px(24.0))
                 .child(Icon::Lyrics.svg(32.0, theme.text_muted))
                 .child(
@@ -246,6 +252,50 @@ pub fn render_now_playing(
                         .text_color(theme.text_muted)
                         .text_center()
                         .child(hint),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .pt(px(4.0))
+                        .child(
+                            div()
+                                .id("np-empty-search-lrc")
+                                .h(px(28.0))
+                                .px(px(12.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .bg(theme.surface_elevated.opacity(0.45))
+                                .hover(|s| s.bg(theme.surface_hover))
+                                .text_xs()
+                                .text_color(theme.text_primary)
+                                .on_click(move |_, win, cx| {
+                                    e_empty_search
+                                        .update(cx, |s, cx| s.open_lyrics_search_modal(win, cx));
+                                })
+                                .child("Search LRCLIB"),
+                        )
+                        .child(
+                            div()
+                                .id("np-empty-import-lrc")
+                                .h(px(28.0))
+                                .px(px(12.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .bg(theme.surface_elevated.opacity(0.45))
+                                .hover(|s| s.bg(theme.surface_hover))
+                                .text_xs()
+                                .text_color(theme.text_primary)
+                                .on_click(move |_, _, cx| {
+                                    e_empty_import.update(cx, |s, cx| s.import_lrc_dialog(cx));
+                                })
+                                .child("Import .lrc"),
+                        ),
                 )
                 .into_any_element()
         }
@@ -346,6 +396,26 @@ pub fn render_now_playing(
         .when_some(sweep_bg, |el, sw| {
             el.child(div().absolute().inset_0().bg(sw))
         })
+        .when(state.config.show_now_playing_meters, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .bottom(if state.config.enable_visualizer {
+                        px(158.0)
+                    } else {
+                        px(16.0)
+                    })
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(AudioMeterPanel::compact(
+                        state.meter_snapshot,
+                        Some(hover_tint),
+                        cx,
+                    )),
+            )
+        })
         .when(state.config.enable_visualizer, |el| {
             el.child(
                 div()
@@ -356,6 +426,8 @@ pub fn render_now_playing(
                     .px(px(12.0))
                     .child(
                         SpectrumBar::new("np-spectrum", state.spectrum_bands, bar_color)
+                            .style(state.config.visualizer_style)
+                            .oscilloscope(state.osc_left, state.osc_right)
                             .height(150.0),
                     ),
             )
@@ -436,7 +508,9 @@ pub fn render_now_playing(
                                             e_artist.update(cx, |s, cx| {
                                                 if s.is_fullscreen {
                                                     s.is_fullscreen = false;
-                                                    win.defer(cx, |w, _| w.toggle_fullscreen());
+                                                    crate::state::schedule_toggle_fullscreen(
+                                                        win, cx,
+                                                    );
                                                 }
                                                 s.set_route(
                                                     Route::ArtistDetail(artist_id.clone()),
@@ -458,7 +532,9 @@ pub fn render_now_playing(
                                             e_album.update(cx, |s, cx| {
                                                 if s.is_fullscreen {
                                                     s.is_fullscreen = false;
-                                                    win.defer(cx, |w, _| w.toggle_fullscreen());
+                                                    crate::state::schedule_toggle_fullscreen(
+                                                        win, cx,
+                                                    );
                                                 }
                                                 s.set_route(
                                                     Route::AlbumDetail(album_id.clone()),
@@ -493,18 +569,85 @@ pub fn render_now_playing(
                         .items_center()
                         .justify_between()
                         .child(div().text_xs().text_color(theme.text_muted).child(badge))
-                        .child(
-                            IconButton::new("np-vis-toggle", Icon::Spectrum)
-                                .size(24.0)
-                                .icon_size(13.0)
-                                .active(state.config.enable_visualizer)
-                                .hover_bg(hover_tint)
-                                .on_click(move |_, _, cx| {
-                                    e_vis.update(cx, |s, cx| {
-                                        s.set_visualizer_enabled(!s.config.enable_visualizer, cx)
-                                    });
-                                }),
-                        ),
+                        .child({
+                            let e_vis_style = entity.clone();
+                            let e_np_meters = entity.clone();
+                            let meters_active = state.config.show_now_playing_meters;
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .when(state.config.enable_visualizer, |el| {
+                                    el.child(
+                                        div()
+                                            .id("np-vis-style-btn")
+                                            .h(px(24.0))
+                                            .px(px(8.0))
+                                            .rounded(px(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .bg(gpui::transparent_black())
+                                            .hover(move |s| s.bg(hover_tint))
+                                            .active(|s| s.opacity(0.75))
+                                            .text_xs()
+                                            .text_color(theme.text_secondary)
+                                            .on_click(move |_, _, cx| {
+                                                e_vis_style.update(cx, |s, cx| {
+                                                    s.cycle_visualizer_style(cx)
+                                                });
+                                            })
+                                            .child(state.config.visualizer_style.short_label()),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("np-meters-btn")
+                                        .h(px(24.0))
+                                        .px(px(8.0))
+                                        .rounded(px(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .bg(if meters_active {
+                                            hover_tint
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                        .hover(move |s| s.bg(hover_tint))
+                                        .active(|s| s.opacity(0.75))
+                                        .text_xs()
+                                        .text_color(if meters_active {
+                                            theme.text_primary
+                                        } else {
+                                            theme.text_secondary
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            e_np_meters.update(cx, |s, cx| {
+                                                s.set_show_now_playing_meters(
+                                                    !s.config.show_now_playing_meters,
+                                                    cx,
+                                                )
+                                            });
+                                        })
+                                        .child("Meters"),
+                                )
+                                .child(
+                                    IconButton::new("np-vis-toggle", Icon::Spectrum)
+                                        .size(24.0)
+                                        .icon_size(13.0)
+                                        .active(state.config.enable_visualizer)
+                                        .hover_bg(hover_tint)
+                                        .on_click(move |_, _, cx| {
+                                            e_vis.update(cx, |s, cx| {
+                                                s.set_visualizer_enabled(
+                                                    !s.config.enable_visualizer,
+                                                    cx,
+                                                )
+                                            });
+                                        }),
+                                )
+                        }),
                 )
                 .when(state.is_fullscreen, |el| {
                     el.child(
@@ -680,7 +823,9 @@ pub fn render_now_playing(
                 .max_h(px(680.0))
                 .flex()
                 .flex_col()
-                .child(lyrics_el),
+                .gap(px(8.0))
+                .child(div().flex_1().min_h_0().flex().flex_col().child(lyrics_el))
+                .child(render_lyrics_footer(state, entity, hover_tint, theme)),
         )
         .into_any_element()
 }
@@ -696,3 +841,129 @@ trait WhenExt: Sized {
 }
 
 impl<T> WhenExt for T {}
+
+fn render_lyrics_footer(
+    state: &AppState,
+    entity: &Entity<AppState>,
+    hover_tint: gpui::Hsla,
+    theme: &Theme,
+) -> impl IntoElement {
+    let has_lyrics = state.active_lyrics != Lyrics::None;
+    let is_synced = matches!(state.active_lyrics, Lyrics::Synced(_));
+    let offset_ms = state.active_lyrics_offset_ms;
+    let source_or_notice: SharedString = state
+        .lyrics_status_notice
+        .clone()
+        .unwrap_or_else(|| state.active_lyrics_source.label().to_string())
+        .into();
+
+    let offset_label: SharedString = if offset_ms == 0 {
+        "0.0s".into()
+    } else {
+        format!("{:+.1}s", offset_ms as f64 / 1000.0).into()
+    };
+
+    let e_minus = entity.clone();
+    let e_reset = entity.clone();
+    let e_plus = entity.clone();
+    let e_search = entity.clone();
+    let e_import = entity.clone();
+    let e_save = entity.clone();
+
+    let action_btn = |id: &'static str, label: &'static str| {
+        div()
+            .id(id)
+            .h(px(24.0))
+            .px(px(8.0))
+            .rounded(px(4.0))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .bg(gpui::transparent_black())
+            .hover(move |s| s.bg(hover_tint))
+            .active(|s| s.opacity(0.75))
+            .text_xs()
+            .text_color(theme.text_secondary)
+            .child(label)
+    };
+
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .pt(px(6.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .min_w_0()
+                .text_xs()
+                .text_color(theme.text_muted)
+                .truncate()
+                .child(source_or_notice),
+        )
+        .when(is_synced, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(hover_tint)
+                    .px(px(2.0))
+                    .child(action_btn("np-lrc-minus", "-").on_click(move |ev, _, cx| {
+                        let step = if ev.modifiers().shift { -500 } else { -100 };
+                        e_minus.update(cx, |s, cx| s.nudge_lyrics_offset(step, cx));
+                    }))
+                    .child(
+                        div()
+                            .id("np-lrc-offset")
+                            .h(px(24.0))
+                            .px(px(6.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_tint))
+                            .text_xs()
+                            .text_color(if offset_ms != 0 {
+                                theme.text_primary
+                            } else {
+                                theme.text_secondary
+                            })
+                            .on_click(move |_, _, cx| {
+                                e_reset.update(cx, |s, cx| s.reset_lyrics_offset(cx));
+                            })
+                            .child(offset_label),
+                    )
+                    .child(action_btn("np-lrc-plus", "+").on_click(move |ev, _, cx| {
+                        let step = if ev.modifiers().shift { 500 } else { 100 };
+                        e_plus.update(cx, |s, cx| s.nudge_lyrics_offset(step, cx));
+                    })),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    action_btn("np-lrc-search", "Search").on_click(move |_, win, cx| {
+                        e_search.update(cx, |s, cx| s.open_lyrics_search_modal(win, cx));
+                    }),
+                )
+                .child(
+                    action_btn("np-lrc-import", "Import").on_click(move |_, _, cx| {
+                        e_import.update(cx, |s, cx| s.import_lrc_dialog(cx));
+                    }),
+                )
+                .when(has_lyrics, |el| {
+                    el.child(
+                        action_btn("np-lrc-save", "Save .lrc").on_click(move |_, _, cx| {
+                            e_save.update(cx, |s, cx| s.save_active_lyrics_sidecar(cx));
+                        }),
+                    )
+                }),
+        )
+}

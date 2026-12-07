@@ -81,6 +81,12 @@ cx.spawn(async move |this, cx| {
 if let Some(path) = pick_m3u_import_file() { self.import_m3u_path(path, cx); }
 ```
 
+## Release Cadence
+
+- **Beta releases**: every **2 days** (`X.Y.Z-beta`).
+- **Stable releases**: every **7 days** (weekly, `X.Y.Z`).
+- When unreleased changes exist in `CHANGELOG.md` or the working tree, check recent tag dates (`git for-each-ref --sort=-creatordate --format="%(refname:short) %(creatordate:short)" refs/tags`). If 2+ days have elapsed since the latest beta tag (or 7+ days since the latest stable tag), proactively ask the user whether to prepare and tag the next release.
+
 ## Verification Protocol
 
 All four checks must exit with code `0` before claiming a change is complete:

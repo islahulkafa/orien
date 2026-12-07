@@ -8,6 +8,7 @@ pub mod eq;
 pub mod error;
 pub mod limiter;
 pub mod loudness;
+pub mod metering;
 pub mod output;
 pub mod resampler;
 pub mod ring;
@@ -26,6 +27,8 @@ pub use limiter::SoftLimiterStage;
 pub use loudness::{
     LoudnessTrackStats, analyze_file_loudness, analyze_pcm_loudness, compute_album_gain_db,
 };
+pub use metering::{AudioMeter, OSCILLOSCOPE_SAMPLES};
+pub use output::probe_output_capabilities;
 pub use ring::AtomicTelemetry;
 pub use spectrum::{SPECTRUM_BANDS, SpectrumAnalyzer};
 pub use waveform::compute_waveform_peaks;

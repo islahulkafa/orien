@@ -3,8 +3,9 @@ use crate::dither::TpdfDitherer;
 use crate::dsp::VolumeRamp;
 use crate::output::{fill_f32_buffer, fill_i16_buffer, fill_i24_packed_buffer, fill_i32_buffer};
 use crate::ring::{AtomicTelemetry, TrackBoundary};
-use orien_core::BufferProfile;
+use orien_core::{BufferProfile, DacCapabilities};
 use rtrb::{Consumer, Producer};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -32,14 +33,145 @@ enum ExclusiveSampleFmt {
     I16,
 }
 
+const STANDARD_AUDIOPHILE_RATES: [u32; 8] = [
+    44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000,
+];
+
+const EXCLUSIVE_FORMAT_CANDIDATES: [(usize, usize, SampleType, ExclusiveSampleFmt); 4] = [
+    (32, 32, SampleType::Float, ExclusiveSampleFmt::F32),
+    (32, 24, SampleType::Int, ExclusiveSampleFmt::I32(24)),
+    (24, 24, SampleType::Int, ExclusiveSampleFmt::I24Packed),
+    (16, 16, SampleType::Int, ExclusiveSampleFmt::I16),
+];
+
+pub fn select_best_exclusive_rate(target_sr: u32, supported_rates: &[u32]) -> Option<u32> {
+    if supported_rates.is_empty() || target_sr == 0 {
+        return None;
+    }
+    if supported_rates.contains(&target_sr) {
+        return Some(target_sr);
+    }
+    if let Some(&up) = supported_rates
+        .iter()
+        .filter(|&&r| r > target_sr && r.is_multiple_of(target_sr))
+        .min()
+    {
+        return Some(up);
+    }
+    if let Some(&down) = supported_rates
+        .iter()
+        .filter(|&&r| r > 0 && r < target_sr && target_sr.is_multiple_of(r))
+        .max()
+    {
+        return Some(down);
+    }
+    supported_rates
+        .iter()
+        .copied()
+        .min_by_key(|&r| (r.abs_diff(target_sr), r < target_sr, r))
+}
+
+fn negotiate_exclusive_format(
+    audio_client: &wasapi::AudioClient,
+    sample_rate: u32,
+    channels: u16,
+) -> Option<(WaveFormat, ExclusiveSampleFmt, u16)> {
+    for &(store_bits, valid_bits, stype, kind) in &EXCLUSIVE_FORMAT_CANDIDATES {
+        let desired = WaveFormat::new(
+            store_bits,
+            valid_bits,
+            stype,
+            sample_rate as usize,
+            channels as usize,
+            None,
+        );
+        if let Ok(supported) = audio_client.is_supported_exclusive_with_quirks(&desired) {
+            return Some((supported, kind, valid_bits as u16));
+        }
+    }
+    None
+}
+
+fn probe_exclusive_rates(
+    audio_client: &wasapi::AudioClient,
+    channels: u16,
+) -> (Vec<u32>, Option<u16>) {
+    let mut rates = Vec::new();
+    let mut max_bits: Option<u16> = None;
+    let ch = channels.clamp(1, 8);
+    for &rate in &STANDARD_AUDIOPHILE_RATES {
+        if let Some((_, _, bits)) = negotiate_exclusive_format(audio_client, rate, ch) {
+            rates.push(rate);
+            max_bits = Some(max_bits.map_or(bits, |cur| cur.max(bits)));
+        }
+    }
+    (rates, max_bits)
+}
+
+pub fn probe_all_device_capabilities() -> HashMap<String, DacCapabilities> {
+    let _ = initialize_mta();
+    let mut out = HashMap::new();
+    let Ok(enumerator) = DeviceEnumerator::new() else {
+        return out;
+    };
+    let Ok(collection) = enumerator.get_device_collection(Direction::Render) else {
+        return out;
+    };
+    let Ok(count) = collection.get_nbr_devices() else {
+        return out;
+    };
+    for i in 0..count {
+        let Ok(dev) = collection.get_device_at_index(i) else {
+            continue;
+        };
+        let Ok(name) = dev.get_friendlyname() else {
+            continue;
+        };
+        let Ok(client) = dev.get_iaudioclient() else {
+            continue;
+        };
+        let mix = client.get_mixformat().ok();
+        let shared_sample_rate = mix.as_ref().map(|m| m.get_samplespersec());
+        let shared_bit_depth = mix
+            .as_ref()
+            .map(|m| m.get_validbitspersample().max(m.get_bitspersample()));
+        let probe_ch = mix.as_ref().map(|m| m.get_nchannels().max(2)).unwrap_or(2);
+        let (exclusive_sample_rates, exclusive_max_bit_depth) =
+            probe_exclusive_rates(&client, probe_ch);
+        let exclusive_available = !exclusive_sample_rates.is_empty();
+        out.insert(
+            name,
+            DacCapabilities {
+                shared_sample_rate,
+                shared_bit_depth,
+                exclusive_sample_rates,
+                exclusive_max_bit_depth,
+                exclusive_available,
+            },
+        );
+    }
+    out
+}
+
 type OpenErr = Box<(
     AudioError,
     Consumer<f32>,
     Consumer<TrackBoundary>,
-    Producer<f32>,
+    Producer<[f32; 2]>,
 )>;
-type InitResult = Result<(String, u32, u16, u16, f32), OpenErr>;
-type OpenResult = Result<(WasapiExclusiveHandle, String, u32, u16, u16, f32), OpenErr>;
+type InitResult = Result<(String, u32, u16, u16, f32, Option<u32>), OpenErr>;
+type OpenResult = Result<
+    (
+        WasapiExclusiveHandle,
+        String,
+        u32,
+        u16,
+        u16,
+        f32,
+        Option<u32>,
+    ),
+    OpenErr,
+>;
 
 #[allow(clippy::too_many_arguments)]
 pub fn open_exclusive_stream(
@@ -49,7 +181,7 @@ pub fn open_exclusive_stream(
     buffer_profile: BufferProfile,
     pcm_rx: Consumer<f32>,
     boundary_rx: Consumer<TrackBoundary>,
-    tap_tx: Producer<f32>,
+    tap_tx: Producer<[f32; 2]>,
     telemetry: Arc<AtomicTelemetry>,
     ring_capacity_samples: usize,
     stream_broken: Arc<AtomicBool>,
@@ -92,17 +224,20 @@ pub fn open_exclusive_stream(
     };
 
     match init_rx.recv() {
-        Ok(Ok((device_name, sample_rate, channels, bit_depth, buffer_ms))) => Ok((
-            WasapiExclusiveHandle {
-                stop_flag,
-                worker: Some(worker),
-            },
-            device_name,
-            sample_rate,
-            channels,
-            bit_depth,
-            buffer_ms,
-        )),
+        Ok(Ok((device_name, sample_rate, channels, bit_depth, buffer_ms, negotiated_from))) => {
+            Ok((
+                WasapiExclusiveHandle {
+                    stop_flag,
+                    worker: Some(worker),
+                },
+                device_name,
+                sample_rate,
+                channels,
+                bit_depth,
+                buffer_ms,
+                negotiated_from,
+            ))
+        }
         Ok(Err(boxed)) => {
             let _ = worker.join();
             Err(boxed)
@@ -129,8 +264,8 @@ fn todo_unreachable_bnd() -> Consumer<TrackBoundary> {
     rx
 }
 
-fn todo_unreachable_tap() -> Producer<f32> {
-    let (tx, _rx) = rtrb::RingBuffer::<f32>::new(1);
+fn todo_unreachable_tap() -> Producer<[f32; 2]> {
+    let (tx, _rx) = rtrb::RingBuffer::<[f32; 2]>::new(1);
     tx
 }
 
@@ -142,7 +277,7 @@ fn run_exclusive_thread(
     buffer_profile: BufferProfile,
     mut pcm_rx: Consumer<f32>,
     mut boundary_rx: Consumer<TrackBoundary>,
-    mut tap_tx: Producer<f32>,
+    mut tap_tx: Producer<[f32; 2]>,
     telemetry: Arc<AtomicTelemetry>,
     ring_capacity_samples: usize,
     stop_flag: Arc<AtomicBool>,
@@ -189,33 +324,22 @@ fn run_exclusive_thread(
             .get_iaudioclient()
             .map_err(|e| AudioError::Device(e.to_string()))?;
 
-        let candidates = [
-            (
-                32_usize,
-                32_usize,
-                SampleType::Float,
-                ExclusiveSampleFmt::F32,
-            ),
-            (32, 24, SampleType::Int, ExclusiveSampleFmt::I32(24)),
-            (24, 24, SampleType::Int, ExclusiveSampleFmt::I24Packed),
-            (16, 16, SampleType::Int, ExclusiveSampleFmt::I16),
-        ];
-
-        let mut negotiated: Option<(WaveFormat, ExclusiveSampleFmt, u16)> = None;
-        for &(store_bits, valid_bits, stype, kind) in &candidates {
-            let desired = WaveFormat::new(
-                store_bits,
-                valid_bits,
-                stype,
-                target_sample_rate as usize,
-                target_channels as usize,
-                None,
-            );
-            if let Ok(supported) = audio_client.is_supported_exclusive_with_quirks(&desired) {
-                negotiated = Some((supported, kind, valid_bits as u16));
-                break;
+        let mut negotiated_from: Option<u32> = None;
+        let negotiated = if let Some(fmt) =
+            negotiate_exclusive_format(&audio_client, target_sample_rate, target_channels)
+        {
+            Some(fmt)
+        } else {
+            let (supported_rates, _) = probe_exclusive_rates(&audio_client, target_channels);
+            if let Some(best_rate) =
+                select_best_exclusive_rate(target_sample_rate, &supported_rates)
+            {
+                negotiated_from = Some(target_sample_rate);
+                negotiate_exclusive_format(&audio_client, best_rate, target_channels)
+            } else {
+                None
             }
-        }
+        };
 
         let (wave_fmt, sample_fmt, bit_depth) = negotiated.ok_or_else(|| {
             AudioError::Device(format!(
@@ -303,6 +427,7 @@ fn run_exclusive_thread(
             out_sr,
             out_ch,
             bit_depth,
+            negotiated_from,
         ))
     })();
 
@@ -317,6 +442,7 @@ fn run_exclusive_thread(
         out_sr,
         out_ch,
         bit_depth,
+        negotiated_from,
     ) = match setup {
         Ok(ok) => ok,
         Err(e) => {
@@ -326,7 +452,14 @@ fn run_exclusive_thread(
     };
 
     let buffer_ms = (buffer_frames as f32 * 1_000.0) / out_sr.max(1) as f32;
-    let _ = init_tx.send(Ok((device_name, out_sr, out_ch, bit_depth, buffer_ms)));
+    let _ = init_tx.send(Ok((
+        device_name,
+        out_sr,
+        out_ch,
+        bit_depth,
+        buffer_ms,
+        negotiated_from,
+    )));
 
     let mut ramp = VolumeRamp::new(telemetry.volume(), out_sr);
     let mut dither = TpdfDitherer::default();
@@ -430,4 +563,34 @@ fn run_exclusive_thread(
     }
 
     let _ = audio_client.stop_stream();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_best_exclusive_rate;
+
+    #[test]
+    fn exclusive_rate_negotiation_prefers_clock_family_then_nearest() {
+        assert_eq!(
+            select_best_exclusive_rate(44_100, &[44_100, 48_000, 96_000]),
+            Some(44_100)
+        );
+        assert_eq!(
+            select_best_exclusive_rate(44_100, &[48_000, 88_200, 176_400]),
+            Some(88_200)
+        );
+        assert_eq!(
+            select_best_exclusive_rate(88_200, &[44_100, 48_000, 96_000]),
+            Some(44_100)
+        );
+        assert_eq!(
+            select_best_exclusive_rate(192_000, &[44_100, 48_000, 96_000]),
+            Some(96_000)
+        );
+        assert_eq!(
+            select_best_exclusive_rate(44_100, &[48_000, 96_000, 192_000]),
+            Some(48_000)
+        );
+        assert_eq!(select_best_exclusive_rate(44_100, &[]), None);
+    }
 }

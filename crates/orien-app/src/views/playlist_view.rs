@@ -78,12 +78,36 @@ pub fn render_playlist_detail(
 
     let entries = Arc::clone(&state.playlist_detail_tracks);
     let tracks_vec: Arc<Vec<Track>> = Arc::new(entries.iter().map(|e| e.track.clone()).collect());
+    let dup_count = {
+        let mut seen = std::collections::HashSet::with_capacity(entries.len());
+        entries.iter().filter(|e| !seen.insert(e.track.id)).count()
+    };
     let active_id: Option<TrackId> = state.active_track.as_ref().map(|t| t.id);
     let playback_playing = state.playback_state == PlaybackState::Playing;
     let position_ms = state.position_ms;
+    let selected_idx = state.selected_track_index;
+    let selected_indices = state.selected_track_indices.clone();
+    let multi_selected = selected_indices.len() >= 2;
+    let selected_bar_tracks: Vec<Track> = if multi_selected {
+        selected_indices
+            .iter()
+            .filter_map(|&i| tracks_vec.get(i).cloned())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let selected_item_ids: Vec<i64> = if multi_selected {
+        selected_indices
+            .iter()
+            .filter_map(|&i| entries.get(i).map(|e| e.item_id))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let e_play = entity.clone();
     let e_shuffle = entity.clone();
+    let e_dedupe = entity.clone();
     let e_export = entity.clone();
     let e_rename = entity.clone();
     let e_delete = entity.clone();
@@ -103,6 +127,7 @@ pub fn render_playlist_detail(
         .bg(theme.surface_base)
         .flex()
         .flex_col()
+        .overflow_hidden()
         .child(
             div()
                 .px(px(24.0))
@@ -144,6 +169,16 @@ pub fn render_playlist_detail(
                                 e_shuffle.update(cx, |s, cx| s.shuffle_playlist(cx));
                             },
                         ))
+                        .when(dup_count > 0, |row| {
+                            row.child(
+                                Button::new("pl-dedupe-btn", format!("Deduplicate ({dup_count})"))
+                                    .on_click(move |_, _, cx| {
+                                        e_dedupe.update(cx, |s, cx| {
+                                            s.deduplicate_playlist(playlist_id, cx)
+                                        });
+                                    }),
+                            )
+                        })
                         .child(
                             IconButton::new("pl-export-btn", Icon::Export)
                                 .size(28.0)
@@ -175,6 +210,17 @@ pub fn render_playlist_detail(
                         ),
                 ),
         )
+        .when(selected_bar_tracks.len() >= 2, |el| {
+            el.child(
+                crate::views::track_table::render_selection_action_bar(
+                    state,
+                    entity,
+                    &selected_bar_tracks,
+                    Some((playlist_id, selected_item_ids.clone())),
+                    cx,
+                ),
+            )
+        })
         .child(
             div()
                 .w_full()
@@ -240,6 +286,8 @@ pub fn render_playlist_detail(
                             let track = entry.track.clone();
                             let item_id = entry.item_id;
                             let is_playing = active_id == Some(track.id);
+                            let is_selected =
+                                selected_indices.contains(&idx) || selected_idx == Some(idx);
                             let title: SharedString = track.title.clone().into();
                             let artist: SharedString = track.artist.clone().into();
                             let album: SharedString = track.album.clone().into();
@@ -256,7 +304,7 @@ pub fn render_playlist_detail(
                             let e_drop = e_list.clone();
                             let e_rm = e_list.clone();
                             let tracks_snap = Arc::clone(&tracks_vec);
-                            let ctx_track = track.clone();
+                            let entries_for_ctx = Arc::clone(&entries);
 
                             div()
                                 .id(("pl-row", item_id as usize))
@@ -269,13 +317,13 @@ pub fn render_playlist_detail(
                                 .items_center()
                                 .gap(px(12.0))
                                 .cursor_pointer()
-                                .bg(if is_playing {
+                                .bg(if is_playing || is_selected {
                                     surface_active
                                 } else {
                                     gpui::transparent_black()
                                 })
                                 .hover(move |s| {
-                                    s.bg(if is_playing {
+                                    s.bg(if is_playing || is_selected {
                                         surface_active
                                     } else {
                                         surface_hover
@@ -307,18 +355,33 @@ pub fn render_playlist_detail(
                                     });
                                 })
                                 .on_click(move |ev, _, cx| {
-                                    if ev.click_count() >= 2 {
-                                        e_play_row.update(cx, |s, cx| {
-                                            s.play_tracks_at(&tracks_snap, idx, cx)
-                                        });
-                                    }
+                                    let mods = ev.modifiers();
+                                    let ctrl = mods.control || mods.platform;
+                                    let shift = mods.shift;
+                                    e_play_row.update(cx, |s, cx| {
+                                        s.select_track_row(idx, ctrl, shift, tracks_snap.len());
+                                        if !ctrl && !shift && ev.click_count() >= 2 {
+                                            s.play_tracks_at(&tracks_snap, idx, cx);
+                                        } else {
+                                            cx.notify();
+                                        }
+                                    });
                                 })
                                 .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
                                     e_ctx.update(cx, |s, cx| {
-                                        s.context_menu = Some(TrackContextMenu {
-                                            track: ctx_track.clone(),
-                                            position: ev.position,
-                                        });
+                                        s.prepare_context_menu_selection(
+                                            idx,
+                                            entries_for_ctx.len(),
+                                        );
+                                        let selected = s.selected_tracks();
+                                        let item_ids = s.selected_playlist_item_ids();
+                                        if !selected.is_empty() {
+                                            s.context_menu = Some(TrackContextMenu {
+                                                tracks: selected,
+                                                position: ev.position,
+                                                playlist_removal: Some((playlist_id, item_ids)),
+                                            });
+                                        }
                                         cx.notify();
                                     });
                                 })
@@ -400,7 +463,16 @@ pub fn render_playlist_detail(
                         .collect()
                 },
             )
+            .track_scroll(&state.playlist_list_scroll)
             .flex_1()
             .into_any_element()
         })
 }
+
+trait WhenExt: Sized {
+    fn when(self, condition: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if condition { f(self) } else { self }
+    }
+}
+
+impl<T> WhenExt for T {}

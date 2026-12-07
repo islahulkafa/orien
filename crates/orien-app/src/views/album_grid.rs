@@ -69,17 +69,19 @@ pub fn render_album_grid(
         .child(
             div()
                 .px(px(24.0))
-                .py(px(16.0))
+                .py(px(14.0))
                 .border_b_1()
                 .border_color(border)
                 .flex()
-                .items_center()
-                .justify_between()
+                .flex_col()
+                .gap(px(10.0))
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap(px(12.0))
+                        .justify_between()
+                        .gap(px(10.0))
                         .child(
                             div()
                                 .text_lg()
@@ -87,56 +89,64 @@ pub fn render_album_grid(
                                 .text_color(text_primary)
                                 .child("Albums"),
                         )
+                        .child(render_quick_filter_bar(
+                            state,
+                            entity,
+                            total_albums,
+                            total_unfiltered,
+                            "albums",
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(sort_pill(
-                                    "alb-sort-title",
-                                    "Title",
-                                    AlbumSort::TitleAsc,
-                                    AlbumSort::TitleDesc,
-                                    cur_sort.toggle_title(),
-                                ))
-                                .child(sort_pill(
-                                    "alb-sort-artist",
-                                    "Artist",
-                                    AlbumSort::ArtistAsc,
-                                    AlbumSort::ArtistDesc,
-                                    cur_sort.toggle_artist(),
-                                ))
-                                .child(sort_pill(
-                                    "alb-sort-year",
-                                    "Year",
-                                    AlbumSort::YearAsc,
-                                    AlbumSort::YearDesc,
-                                    cur_sort.toggle_year(),
-                                ))
-                                .child(sort_pill(
-                                    "alb-sort-added",
-                                    "Added",
-                                    AlbumSort::RecentlyAddedAsc,
-                                    AlbumSort::RecentlyAddedDesc,
-                                    cur_sort.toggle_added(),
-                                ))
-                                .child(sort_pill(
-                                    "alb-sort-tracks",
-                                    "Tracks",
-                                    AlbumSort::TracksAsc,
-                                    AlbumSort::TracksDesc,
-                                    cur_sort.toggle_tracks(),
-                                )),
-                        ),
-                )
-                .child(render_quick_filter_bar(
-                    state,
-                    entity,
-                    total_albums,
-                    total_unfiltered,
-                    "albums",
-                    cx,
-                )),
+                                .text_xs()
+                                .text_color(text_muted)
+                                .mr(px(2.0))
+                                .child("Sort:"),
+                        )
+                        .child(sort_pill(
+                            "alb-sort-title",
+                            "Title",
+                            AlbumSort::TitleAsc,
+                            AlbumSort::TitleDesc,
+                            cur_sort.toggle_title(),
+                        ))
+                        .child(sort_pill(
+                            "alb-sort-artist",
+                            "Artist",
+                            AlbumSort::ArtistAsc,
+                            AlbumSort::ArtistDesc,
+                            cur_sort.toggle_artist(),
+                        ))
+                        .child(sort_pill(
+                            "alb-sort-year",
+                            "Year",
+                            AlbumSort::YearAsc,
+                            AlbumSort::YearDesc,
+                            cur_sort.toggle_year(),
+                        ))
+                        .child(sort_pill(
+                            "alb-sort-added",
+                            "Added",
+                            AlbumSort::RecentlyAddedAsc,
+                            AlbumSort::RecentlyAddedDesc,
+                            cur_sort.toggle_added(),
+                        ))
+                        .child(sort_pill(
+                            "alb-sort-tracks",
+                            "Tracks",
+                            AlbumSort::TracksAsc,
+                            AlbumSort::TracksDesc,
+                            cur_sort.toggle_tracks(),
+                        )),
+                ),
         )
         .child(if albums.is_empty() {
             div()

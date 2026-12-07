@@ -1,9 +1,10 @@
 use crate::{
-    AlbumSort, ArtistSort, BufferProfile, CoreError, CrossfadeConfig, DiscordRpcConfig, DitherMode,
-    DspConfig, EqConfig, GlobalHotkeysConfig, OutputMode, RepeatMode, ReplayGainMode,
-    ScrobbleConfig,
+    AlbumSort, ArtistSort, BufferProfile, CoreError, CrossfadeConfig, DeviceAudioProfile,
+    DiscordRpcConfig, DitherMode, DspConfig, EqConfig, GlobalHotkeysConfig, OutputMode, RepeatMode,
+    ReplayGainMode, ResamplerProfile, ScrobbleConfig, UpdateCheckConfig, VisualizerStyle,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -72,6 +73,7 @@ pub struct Config {
     pub output_mode: OutputMode,
     pub dither_mode: DitherMode,
     pub buffer_profile: BufferProfile,
+    pub resampler_profile: ResamplerProfile,
     pub crossfade: CrossfadeConfig,
     pub close_to_tray: bool,
     pub enable_taskbar_controls: bool,
@@ -80,10 +82,15 @@ pub struct Config {
     pub artist_sort: ArtistSort,
     pub enable_animated_gradient: bool,
     pub enable_visualizer: bool,
+    pub visualizer_style: VisualizerStyle,
+    pub show_now_playing_meters: bool,
     pub hotkeys: GlobalHotkeysConfig,
     pub scrobble: ScrobbleConfig,
     pub discord_rpc: DiscordRpcConfig,
+    pub update_check: UpdateCheckConfig,
     pub window_bounds: WindowBoundsConfig,
+    pub enable_device_profiles: bool,
+    pub device_profiles: BTreeMap<String, DeviceAudioProfile>,
 }
 
 impl Default for Config {
@@ -105,6 +112,7 @@ impl Default for Config {
             output_mode: OutputMode::default(),
             dither_mode: DitherMode::default(),
             buffer_profile: BufferProfile::default(),
+            resampler_profile: ResamplerProfile::default(),
             crossfade: CrossfadeConfig::default(),
             close_to_tray: false,
             enable_taskbar_controls: true,
@@ -113,10 +121,15 @@ impl Default for Config {
             artist_sort: ArtistSort::default(),
             enable_animated_gradient: true,
             enable_visualizer: true,
+            visualizer_style: VisualizerStyle::default(),
+            show_now_playing_meters: false,
             hotkeys: GlobalHotkeysConfig::default(),
             scrobble: ScrobbleConfig::default(),
             discord_rpc: DiscordRpcConfig::default(),
+            update_check: UpdateCheckConfig::default(),
             window_bounds: WindowBoundsConfig::default(),
+            enable_device_profiles: true,
+            device_profiles: BTreeMap::new(),
         }
     }
 }
@@ -183,6 +196,8 @@ mod tests {
         assert!(!loaded.has_saved_window_bounds);
         assert!(loaded.enable_animated_gradient);
         assert!(loaded.enable_visualizer);
+        assert_eq!(loaded.visualizer_style, VisualizerStyle::MirroredBars);
+        assert!(!loaded.show_now_playing_meters);
         assert!(!loaded.scrobble.listenbrainz.enabled);
         assert_eq!(
             loaded.scrobble.listenbrainz.api_url,
@@ -198,9 +213,66 @@ mod tests {
         assert_eq!(loaded.dsp.balance, 0.0);
         assert_eq!(loaded.dither_mode, DitherMode::Auto);
         assert_eq!(loaded.buffer_profile, BufferProfile::Balanced);
+        assert_eq!(loaded.resampler_profile, ResamplerProfile::Balanced);
         assert!(loaded.enable_taskbar_controls);
         assert_eq!(loaded.album_sort, AlbumSort::TitleAsc);
         assert_eq!(loaded.artist_sort, ArtistSort::NameAsc);
+        assert!(loaded.update_check.check_on_startup);
+        assert_eq!(
+            loaded.update_check.include_prereleases,
+            env!("CARGO_PKG_VERSION").contains('-')
+        );
+        assert!(loaded.update_check.skipped_version.is_none());
+        assert!(loaded.enable_device_profiles);
+        assert!(loaded.device_profiles.is_empty());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn device_profiles_round_trip_and_preserve_preset_libraries() {
+        use crate::{Bs2bPreset, EqMode, EqPreset, ParametricBand, ParametricFilterType};
+
+        let mut cfg = Config {
+            volume: 0.90,
+            ..Config::default()
+        };
+        cfg.eq.custom_presets.push(EqPreset {
+            name: "MyPreset".to_string(),
+            preamp_db: -2.0,
+            bands_db: [1.0; crate::EQ_BAND_COUNT],
+        });
+
+        let mut profile = DeviceAudioProfile::safe_neutral(0.90);
+        assert!((profile.volume - 0.50).abs() < 1e-6);
+        profile.output_mode = OutputMode::Exclusive;
+        profile.resampler_profile = ResamplerProfile::Reference;
+        profile.eq.enabled = true;
+        profile.eq.mode = EqMode::Parametric;
+        profile.eq.active_parametric_profile = Some("HD 650".to_string());
+        profile.eq.parametric_bands.push(ParametricBand {
+            enabled: true,
+            filter_type: ParametricFilterType::Peaking,
+            freq_hz: 100.0,
+            gain_db: 2.5,
+            q: 1.4,
+        });
+        profile.dsp.bs2b.enabled = true;
+        profile.dsp.bs2b.preset = Bs2bPreset::CMoy;
+
+        cfg.device_profiles
+            .insert("Headphones (USB-C DAC)".to_string(), profile.clone());
+
+        let raw = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: Config = toml::from_str(&raw).unwrap();
+        assert_eq!(decoded, cfg);
+
+        let mut target = decoded.clone();
+        profile.apply_to_config(&mut target);
+        assert_eq!(target.eq.custom_presets.len(), 1);
+        assert_eq!(target.eq.custom_presets[0].name, "MyPreset");
+        assert!(profile.summary().contains("WASAPI Exclusive"));
+        assert!(profile.summary().contains("Parametric EQ (HD 650)"));
+        assert!(profile.summary().contains("BS2B (C. Moy)"));
+        assert_eq!(target.resampler_profile, ResamplerProfile::Reference);
     }
 }

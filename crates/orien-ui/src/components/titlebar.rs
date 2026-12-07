@@ -10,8 +10,10 @@ type SimpleHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub struct Titlebar {
     title: SharedString,
     search_placeholder: SharedString,
+    update_badge: Option<SharedString>,
     on_open_search: Option<SimpleHandler>,
     on_toggle_theme: Option<SimpleHandler>,
+    on_open_update: Option<SimpleHandler>,
 }
 
 impl Titlebar {
@@ -19,9 +21,24 @@ impl Titlebar {
         Self {
             title: title.into(),
             search_placeholder: "Search library".into(),
+            update_badge: None,
             on_open_search: None,
             on_toggle_theme: None,
+            on_open_update: None,
         }
+    }
+
+    pub fn update_badge(mut self, badge: Option<impl Into<SharedString>>) -> Self {
+        self.update_badge = badge.map(Into::into);
+        self
+    }
+
+    pub fn on_open_update(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_update = Some(Box::new(handler));
+        self
     }
 
     pub fn on_open_search(
@@ -108,6 +125,31 @@ impl RenderOnce for Titlebar {
             theme_btn = theme_btn.on_click(move |ev, win, cx| handler(ev, win, cx));
         }
 
+        let update_pill = self.update_badge.map(|badge| {
+            let accent = theme.accent_primary;
+            let accent_bg = theme.accent_muted;
+            let on_click = self.on_open_update;
+            let mut pill = div()
+                .id("titlebar-update-pill")
+                .mr(px(8.0))
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(4.0))
+                .bg(accent_bg)
+                .border_1()
+                .border_color(accent)
+                .text_xs()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_primary)
+                .cursor_pointer()
+                .hover(move |s| s.bg(accent.opacity(0.22)))
+                .child(badge);
+            if let Some(handler) = on_click {
+                pill = pill.on_click(move |ev, win, cx| handler(ev, win, cx));
+            }
+            pill
+        });
+
         let is_mac = cfg!(target_os = "macos");
 
         div()
@@ -150,6 +192,7 @@ impl RenderOnce for Titlebar {
                     .h_full()
                     .flex()
                     .items_center()
+                    .when_some(update_pill, |el, pill| el.child(pill))
                     .child(div().mr(px(6.0)).child(theme_btn))
                     .when(!is_mac, |el| {
                         let is_max = window.is_maximized();
@@ -205,6 +248,10 @@ impl RenderOnce for Titlebar {
 trait WhenExt: Sized {
     fn when(self, condition: bool, f: impl FnOnce(Self) -> Self) -> Self {
         if condition { f(self) } else { self }
+    }
+
+    fn when_some<T>(self, opt: Option<T>, f: impl FnOnce(Self, T) -> Self) -> Self {
+        if let Some(v) = opt { f(self, v) } else { self }
     }
 }
 

@@ -131,22 +131,42 @@ impl PlaybackQueue {
         }
     }
 
+    pub fn enqueue_batch(&mut self, tracks: &[TrackId]) {
+        if tracks.is_empty() {
+            return;
+        }
+        self.ordered.extend_from_slice(tracks);
+        self.active.extend_from_slice(tracks);
+        if self.current_index.is_none() {
+            self.current_index = Some(0);
+        }
+    }
+
     pub fn play_next(&mut self, track: TrackId) {
+        self.play_next_batch(&[track]);
+    }
+
+    pub fn play_next_batch(&mut self, tracks: &[TrackId]) {
+        if tracks.is_empty() {
+            return;
+        }
         match self.current_index {
             Some(idx) => {
                 let insert_at = (idx + 1).min(self.active.len());
-                self.active.insert(insert_at, track);
+                self.active
+                    .splice(insert_at..insert_at, tracks.iter().copied());
                 if let Some(cur_id) = self.current()
                     && let Some(ord_idx) = self.ordered.iter().position(|&t| t == cur_id)
                 {
-                    self.ordered.insert(ord_idx + 1, track);
+                    self.ordered
+                        .splice((ord_idx + 1)..(ord_idx + 1), tracks.iter().copied());
                 } else {
-                    self.ordered.push(track);
+                    self.ordered.extend_from_slice(tracks);
                 }
             }
             None => {
-                self.ordered.push(track);
-                self.active.push(track);
+                self.ordered.extend_from_slice(tracks);
+                self.active.extend_from_slice(tracks);
                 self.current_index = Some(0);
             }
         }
@@ -192,6 +212,126 @@ impl PlaybackQueue {
                 cur
             });
         }
+    }
+
+    pub fn insert_batch_at(&mut self, index: usize, tracks: &[TrackId]) {
+        if tracks.is_empty() {
+            return;
+        }
+        let clamped = index.min(self.active.len());
+        self.active.splice(clamped..clamped, tracks.iter().copied());
+        if let Some(cur) = self.current_index {
+            if cur >= clamped {
+                self.current_index = Some(cur + tracks.len());
+            }
+        } else {
+            self.current_index = Some(0);
+        }
+        if !self.shuffle {
+            self.ordered = self.active.clone();
+        } else {
+            let ord_pos = clamped.min(self.ordered.len());
+            self.ordered
+                .splice(ord_pos..ord_pos, tracks.iter().copied());
+        }
+    }
+
+    pub fn upcoming_count(&self) -> usize {
+        match self.current_index {
+            Some(cur) if cur + 1 < self.active.len() => self.active.len() - (cur + 1),
+            Some(_) => 0,
+            None => self.active.len(),
+        }
+    }
+
+    pub fn duplicate_count(&self) -> usize {
+        let mut seen = std::collections::HashSet::with_capacity(self.active.len());
+        let mut dups = 0usize;
+        for &id in &self.active {
+            if !seen.insert(id) {
+                dups += 1;
+            }
+        }
+        dups
+    }
+
+    pub fn clear_upcoming(&mut self) -> usize {
+        match self.current_index {
+            Some(cur) if cur + 1 < self.active.len() => {
+                let removed = self.active.len() - (cur + 1);
+                self.active.truncate(cur + 1);
+                if !self.shuffle {
+                    self.ordered = self.active.clone();
+                } else {
+                    let keep: std::collections::HashSet<TrackId> =
+                        self.active.iter().copied().collect();
+                    self.ordered.retain(|id| keep.contains(id));
+                }
+                removed
+            }
+            Some(_) => 0,
+            None => {
+                let removed = self.active.len();
+                self.clear();
+                removed
+            }
+        }
+    }
+
+    pub fn shuffle_remaining(&mut self) -> bool {
+        let start = match self.current_index {
+            Some(cur) => cur + 1,
+            None => 0,
+        };
+        if start + 1 >= self.active.len() {
+            return false;
+        }
+        for i in (start + 1..self.active.len()).rev() {
+            let span = (i - start + 1) as u64;
+            let j = start + (self.next_rand() % span) as usize;
+            self.active.swap(i, j);
+        }
+        if !self.shuffle {
+            self.ordered = self.active.clone();
+        }
+        true
+    }
+
+    pub fn deduplicate(&mut self) -> usize {
+        if self.active.len() <= 1 {
+            return 0;
+        }
+        let cur_idx = self.current_index;
+        let cur_id = cur_idx.and_then(|i| self.active.get(i).copied());
+        let mut seen = std::collections::HashSet::with_capacity(self.active.len());
+        if let Some(cid) = cur_id {
+            seen.insert(cid);
+        }
+
+        let mut new_active = Vec::with_capacity(self.active.len());
+        let mut new_cur = None;
+        for (idx, &id) in self.active.iter().enumerate() {
+            if Some(idx) == cur_idx {
+                new_cur = Some(new_active.len());
+                new_active.push(id);
+            } else if seen.insert(id) {
+                new_active.push(id);
+            }
+        }
+        let removed = self.active.len().saturating_sub(new_active.len());
+        if removed == 0 {
+            return 0;
+        }
+        self.active = new_active;
+        self.current_index = new_cur;
+
+        if !self.shuffle {
+            self.ordered = self.active.clone();
+        } else {
+            let mut ord_seen = std::collections::HashSet::with_capacity(self.ordered.len());
+            self.ordered.retain(|id| ord_seen.insert(*id));
+        }
+        removed
     }
 
     pub fn jump_to(&mut self, index: usize) -> Option<TrackId> {
@@ -387,5 +527,79 @@ mod tests {
         q.set_shuffle(false);
         assert_eq!(q.items(), &[TrackId(2), TrackId(4), TrackId(1), TrackId(3)]);
         assert_eq!(q.current_index(), Some(0));
+    }
+
+    #[test]
+    fn batch_play_next_and_enqueue_preserve_order() {
+        let mut q = PlaybackQueue::new();
+        q.replace(ids(1..=4), 1); // current = TrackId(2) @ idx 1
+        q.play_next_batch(&[TrackId(10), TrackId(11), TrackId(12)]);
+        assert_eq!(
+            q.items(),
+            &[
+                TrackId(1),
+                TrackId(2),
+                TrackId(10),
+                TrackId(11),
+                TrackId(12),
+                TrackId(3),
+                TrackId(4),
+            ]
+        );
+        q.enqueue_batch(&[TrackId(20), TrackId(21)]);
+        assert_eq!(
+            q.items(),
+            &[
+                TrackId(1),
+                TrackId(2),
+                TrackId(10),
+                TrackId(11),
+                TrackId(12),
+                TrackId(3),
+                TrackId(4),
+                TrackId(20),
+                TrackId(21),
+            ]
+        );
+
+        let mut empty_q = PlaybackQueue::new();
+        empty_q.play_next_batch(&[TrackId(7), TrackId(8)]);
+        assert_eq!(empty_q.items(), &[TrackId(7), TrackId(8)]);
+        assert_eq!(empty_q.current(), Some(TrackId(7)));
+    }
+
+    #[test]
+    fn insert_batch_clear_upcoming_shuffle_remaining_and_deduplicate_work() {
+        let mut q = PlaybackQueue::new();
+        q.set_seed(12345);
+        q.replace(ids(1..=5), 1); // current = TrackId(2) @ idx 1
+
+        // Insert before current shifts current_index
+        q.insert_batch_at(1, &[TrackId(90), TrackId(91)]);
+        assert_eq!(q.current(), Some(TrackId(2)));
+        assert_eq!(q.current_index(), Some(3));
+        assert_eq!(q.upcoming_count(), 3);
+
+        // Shuffle remaining leaves 0..=3 intact
+        let prefix_before = q.items()[..=3].to_vec();
+        assert!(q.shuffle_remaining());
+        assert_eq!(&q.items()[..=3], prefix_before.as_slice());
+        assert_eq!(q.current(), Some(TrackId(2)));
+
+        // Add duplicates before and after current, then deduplicate keeping current
+        q.insert_batch_at(0, &[TrackId(2), TrackId(90)]);
+        q.enqueue_batch(&[TrackId(91), TrackId(2)]);
+        assert!(q.duplicate_count() >= 4);
+        let removed = q.deduplicate();
+        assert!(removed >= 4);
+        assert_eq!(q.duplicate_count(), 0);
+        assert_eq!(q.current(), Some(TrackId(2)));
+
+        // Clear upcoming keeps history + current
+        let cur_idx = q.current_index().unwrap();
+        let expected_rm = q.len() - (cur_idx + 1);
+        assert_eq!(q.clear_upcoming(), expected_rm);
+        assert_eq!(q.upcoming_count(), 0);
+        assert_eq!(q.current(), Some(TrackId(2)));
     }
 }

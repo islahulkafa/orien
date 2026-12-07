@@ -75,6 +75,13 @@ impl TextInput {
         let mods = ev.keystroke.modifiers;
         let mut changed = false;
 
+        if key == "escape" || key == "f11" {
+            return;
+        }
+        if (mods.control || mods.platform) && !matches!(key, "v" | "u" | "a" | "c" | "x") {
+            return;
+        }
+
         if (mods.control || mods.platform) && key == "v" {
             if let Some(item) = cx.read_from_clipboard()
                 && let Some(paste) = item.text()
@@ -158,6 +165,7 @@ impl TextInput {
             let val = self.value.clone();
             cb(&val, window, cx);
         }
+        cx.stop_propagation();
         cx.notify();
     }
 }
@@ -226,7 +234,7 @@ impl Render for TextInput {
                     .items_center()
                     .child(before)
                     .when(focused, |el| {
-                        el.child(div().w(px(1.5)).h(px(15.0)).bg(theme.accent_primary))
+                        el.child(div().w(px(1.5)).h(px(15.0)).bg(theme.text_primary))
                     })
                     .child(after)
                     .into_any_element()

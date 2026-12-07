@@ -23,23 +23,23 @@ pub struct LoudnessTrackStats {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-struct BiquadCoeffs {
-    b0: f64,
-    b1: f64,
-    b2: f64,
-    a1: f64,
-    a2: f64,
+pub(crate) struct BiquadCoeffs {
+    pub b0: f64,
+    pub b1: f64,
+    pub b2: f64,
+    pub a1: f64,
+    pub a2: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-struct BiquadState {
+pub(crate) struct BiquadState {
     z1: f64,
     z2: f64,
 }
 
 impl BiquadState {
     #[inline]
-    fn process(&mut self, x: f64, c: BiquadCoeffs) -> f64 {
+    pub(crate) fn process(&mut self, x: f64, c: BiquadCoeffs) -> f64 {
         let y = c.b0 * x + self.z1;
         self.z1 = c.b1 * x - c.a1 * y + self.z2;
         self.z2 = c.b2 * x - c.a2 * y;
@@ -47,7 +47,7 @@ impl BiquadState {
     }
 }
 
-fn k_weight_stages(sample_rate: u32) -> (BiquadCoeffs, BiquadCoeffs) {
+pub(crate) fn k_weight_stages(sample_rate: u32) -> (BiquadCoeffs, BiquadCoeffs) {
     let fs = sample_rate.max(8_000) as f64;
 
     // Stage 1: ITU-R BS.1770-4 pre-filter high shelf (+4 dB above ~1.68 kHz)

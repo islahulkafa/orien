@@ -3,8 +3,8 @@ use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
-use orien_core::{DitherMode, EqMode, OutputMode, ReplayGainMode};
-use orien_ui::{Button, Icon, Theme};
+use orien_core::{DitherMode, EqMode, OutputMode, ReplayGainMode, format_rate_khz};
+use orien_ui::{AudioMeterPanel, Button, Icon, Theme};
 
 pub fn render_signal_path_popover(
     state: &AppState,
@@ -33,14 +33,17 @@ pub fn render_signal_path_popover(
 
     let resampler_desc: SharedString = if sp.resampler_active {
         format!(
-            "Sinc FFT ({} Hz → {} Hz)",
-            sp.source_sample_rate, sp.device_sample_rate
+            "{} ({} Hz -> {} Hz, {})",
+            sp.resampler_profile.label(),
+            sp.source_sample_rate,
+            sp.device_sample_rate,
+            sp.resampler_profile.spec_label()
         )
         .into()
     } else if sp.source_sample_rate > 0 {
         "Bypassed (Bit-Matched)".into()
     } else {
-        "Standby".into()
+        format!("Standby ({})", sp.resampler_profile.label()).into()
     };
 
     let rg_label = match sp.replay_gain_mode {
@@ -91,9 +94,21 @@ pub fn render_signal_path_popover(
     let is_exclusive_cfg = state.config.output_mode == OutputMode::Exclusive;
 
     let output_mode_desc: SharedString = if sp.exclusive_active {
-        match sp.device_bit_depth {
-            Some(bits) => format!("WASAPI Exclusive ({bits}-bit)").into(),
-            None => "WASAPI Exclusive".into(),
+        match (sp.device_bit_depth, sp.exclusive_negotiated_from) {
+            (Some(bits), Some(from_sr)) => format!(
+                "WASAPI Exclusive ({bits}-bit, {} -> {} kHz)",
+                format_rate_khz(from_sr),
+                format_rate_khz(sp.device_sample_rate)
+            )
+            .into(),
+            (Some(bits), None) => format!("WASAPI Exclusive ({bits}-bit)").into(),
+            (None, Some(from_sr)) => format!(
+                "WASAPI Exclusive ({} -> {} kHz)",
+                format_rate_khz(from_sr),
+                format_rate_khz(sp.device_sample_rate)
+            )
+            .into(),
+            (None, None) => "WASAPI Exclusive".into(),
         }
     } else if sp.exclusive_fallback_reason.is_some() {
         "Shared Mixer (Exclusive fallback)".into()
@@ -171,6 +186,8 @@ pub fn render_signal_path_popover(
         let e = entity.clone();
         let label: SharedString = format!("{} ({} Hz)", dev.name, dev.default_sample_rate).into();
 
+        let has_profile = state.config.device_profiles.contains_key(&dev.name);
+
         device_rows.push(
             div()
                 .id(("audio-dev", idx))
@@ -180,6 +197,7 @@ pub fn render_signal_path_popover(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(6.0))
                 .cursor_pointer()
                 .bg(if is_selected {
                     theme.surface_active
@@ -194,6 +212,8 @@ pub fn render_signal_path_popover(
                 })
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_xs()
                         .text_color(if is_selected {
                             theme.text_primary
@@ -203,9 +223,29 @@ pub fn render_signal_path_popover(
                         .truncate()
                         .child(label),
                 )
-                .when(is_selected, |el| {
-                    el.child(Icon::Check.svg(12.0, theme.text_primary))
-                }),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .when(has_profile, |el| {
+                            el.child(
+                                div()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(3.0))
+                                    .bg(theme.surface_base)
+                                    .border_1()
+                                    .border_color(theme.border_subtle)
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text_muted)
+                                    .child("Profile"),
+                            )
+                        })
+                        .when(is_selected, |el| {
+                            el.child(Icon::Check.svg(12.0, theme.text_primary))
+                        }),
+                ),
         );
     }
 
@@ -324,7 +364,38 @@ pub fn render_signal_path_popover(
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.text_muted)
-                        .child("Output Device"),
+                        .child("Output Metering (Post-DSP)"),
+                )
+                .child(AudioMeterPanel::full(state.meter_snapshot, cx)),
+        )
+        .child(
+            div()
+                .pt(px(6.0))
+                .border_t_1()
+                .border_color(theme.border_subtle)
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.text_muted)
+                                .child("Output Device"),
+                        )
+                        .when(state.config.enable_device_profiles, |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text_muted)
+                                    .child("Auto-Profiles On"),
+                            )
+                        }),
                 )
                 .children(device_rows),
         )

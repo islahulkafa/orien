@@ -1,8 +1,10 @@
 use crate::state::{AppState, Route};
+use crate::views::track_table::TrackDragPayload;
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, div, px, relative,
 };
+use orien_library::ScanPhase;
 use orien_ui::{Icon, IconButton, Theme};
 
 pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> impl IntoElement {
@@ -146,9 +148,11 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                     for pl in state.playlists.iter() {
                         let pid = pl.id;
                         let active = state.route == Route::PlaylistDetail(pid);
+                        let pl_name_owned = pl.name.clone();
                         let name: SharedString = pl.name.clone().into();
                         let count: SharedString = format!("{}", pl.track_count).into();
                         let e_nav = entity.clone();
+                        let e_drop = entity.clone();
                         list = list.child(
                             div()
                                 .id(("nav-pl", pid.0 as usize))
@@ -166,6 +170,20 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                                     gpui::transparent_black()
                                 })
                                 .hover(move |s| s.bg(if active { active_bg } else { hover_bg }))
+                                .drag_over::<TrackDragPayload>(move |style, _, _, _| {
+                                    style.bg(active_bg).border_1().border_color(accent)
+                                })
+                                .on_drop::<TrackDragPayload>(move |dragged, _, cx| {
+                                    let pl_title = pl_name_owned.clone();
+                                    e_drop.update(cx, |s, cx| {
+                                        s.add_tracks_to_playlist_direct(
+                                            pid,
+                                            &pl_title,
+                                            &dragged.track_ids,
+                                            cx,
+                                        );
+                                    });
+                                })
                                 .on_click(move |_, _, cx| {
                                     e_nav.update(cx, |s, cx| {
                                         s.set_route(Route::PlaylistDetail(pid), cx)
@@ -241,6 +259,17 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                                 ),
                         )
                         .child(list)
+                        .when_some(state.playlist_status_notice.as_ref(), |el, msg| {
+                            el.child(
+                                div()
+                                    .px(px(12.0))
+                                    .pt(px(2.0))
+                                    .text_xs()
+                                    .text_color(text_muted)
+                                    .truncate()
+                                    .child(msg.clone()),
+                            )
+                        })
                 }),
         )
         .child(
@@ -252,21 +281,123 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                 .border_t_1()
                 .border_color(border)
                 .when_some(state.scan_progress.as_ref(), |el, prog| {
-                    let msg: SharedString =
-                        format!("Scanning {}/{}...", prog.scanned, prog.total).into();
-                    el.child(div().px(px(6.0)).text_xs().text_color(accent).child(msg))
+                    let e_cancel = entity.clone();
+                    let label: SharedString = match prog.phase {
+                        ScanPhase::Discovering => "Discovering files...".into(),
+                        ScanPhase::Scanning => {
+                            if prog.total > 0 {
+                                format!("Scanning {}/{}", prog.scanned, prog.total).into()
+                            } else {
+                                "Scanning...".into()
+                            }
+                        }
+                        ScanPhase::Finalizing => "Finalizing library...".into(),
+                        ScanPhase::Cancelled => "Cancelling scan...".into(),
+                        ScanPhase::Done => "Scan complete".into(),
+                    };
+                    let pct = if prog.total > 0 {
+                        (prog.scanned as f32 / prog.total as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    el.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(theme.surface_base)
+                            .border_1()
+                            .border_color(border)
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(text_primary)
+                                            .truncate()
+                                            .child(label),
+                                    )
+                                    .child(
+                                        IconButton::new("sb-scan-cancel", Icon::Close)
+                                            .size(18.0)
+                                            .icon_size(11.0)
+                                            .on_click(move |_, _, cx| {
+                                                e_cancel.update(cx, |s, cx| s.cancel_scan(cx));
+                                            }),
+                                    ),
+                            )
+                            .when(prog.total > 0, |card| {
+                                card.child(
+                                    div()
+                                        .w_full()
+                                        .h(px(3.0))
+                                        .rounded(px(1.5))
+                                        .bg(theme.surface_elevated)
+                                        .overflow_hidden()
+                                        .child(div().h_full().w(relative(pct)).bg(accent)),
+                                )
+                            }),
+                    )
                 })
-                .child(nav_item(
-                    "nav-settings",
-                    "Settings",
-                    Icon::Settings,
-                    Route::Settings,
-                    state.route == Route::Settings,
-                )),
+                .child({
+                    let e_shortcuts = entity.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(div().flex_1().min_w_0().child(nav_item(
+                            "nav-settings",
+                            "Settings",
+                            Icon::Settings,
+                            Route::Settings,
+                            state.route == Route::Settings,
+                        )))
+                        .child(
+                            div()
+                                .id("sb-shortcuts-btn")
+                                .w(px(30.0))
+                                .h(px(30.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .bg(if state.show_shortcuts_modal {
+                                    active_bg
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .hover(move |s| s.bg(hover_bg))
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(if state.show_shortcuts_modal {
+                                    text_primary
+                                } else {
+                                    text_secondary
+                                })
+                                .on_click(move |_, _, cx| {
+                                    e_shortcuts.update(cx, |s, cx| s.open_shortcuts_modal(cx));
+                                })
+                                .child("?"),
+                        )
+                }),
         )
 }
 
 trait WhenExt: Sized {
+    fn when(self, condition: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if condition { f(self) } else { self }
+    }
+
     fn when_some<T>(self, opt: Option<T>, f: impl FnOnce(Self, T) -> Self) -> Self {
         if let Some(v) = opt { f(self, v) } else { self }
     }

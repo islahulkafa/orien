@@ -5,18 +5,18 @@
 [![License](https://img.shields.io/badge/License-MIT-3D9A6B?style=flat-square)](LICENSE)
 
 A bit-accurate desktop music player and local library manager written in Rust and GPUI.
-Built around a lock-free Symphonia and WASAPI Exclusive audio pipeline with EBU R128 loudness normalization, parametric EQ, and an FTS5-indexed SQLite library.
+Built around a lock-free Symphonia and WASAPI Exclusive audio pipeline with EBU R128 loudness normalization, dual-mode parametric EQ, BS2B crossfeed, real-time audio metering, and an FTS5-indexed SQLite library.
 
 ---
 
 ## Highlights
 
-- **Bit-Accurate Audio Engine**: Gapless Symphonia decoding, WASAPI Exclusive event-driven output with automatic buffer alignment, Shared fallback via `cpal`, and `rubato` sinc FFT resampling.
-- **Mastering-Grade DSP**: 10-band parametric EQ with lookahead soft limiter, album-aware equal-power crossfade, ReplayGain 2.0 preamp, and pure-Rust ITU-R BS.1770-4 / EBU R128 loudness scanning.
-- **Playback Precision**: Sample-accurate A-B waveform loop markers, sleep timer with 10-second non-destructive fade-out, and a real-time 32-band `realfft` spectrum analyzer.
-- **Fast Local Library**: SQLite WAL + FTS5 diacritic-insensitive search (`Ctrl+K`), incremental folder scanning with live filesystem watching, and LRU-cached album artwork.
-- **Playlists & Tagging**: Curated SQLite playlists with drag-and-drop reordering, `#EXTM3U` / `.m3u8` import and export, LRC synced lyrics (local and LRCLIB), and `lofty` tag, artwork, and ReplayGain editing.
-- **Desktop Integration**: GPU-accelerated GPUI interface with drifting cover-hue Now Playing, Always-on-Top Mini Player, Windows SMTC media controls, system tray, and single-instance IPC.
+- **Bit-Accurate Audio Engine**: Gapless Symphonia decoding, WASAPI Exclusive event-driven output with automatic buffer alignment and smart clock-family rate negotiation, Shared fallback via `cpal`, configurable `Fast` / `Balanced` / `Reference` `rubato` FFT-Sinc resampling, zero-allocation TPDF / HP-TPDF dithering, and per-device WASAPI capability probing.
+- **Mastering-Grade DSP & Per-Device Profiles**: 10-band graphic EQ and unlimited-band Parametric / AutoEQ (EqualizerAPO `.txt` import/export) with live frequency-response curve, Bauer BS2B headphone crossfeed, stereo balance / mono downmix, Direct DSP bypass, lookahead soft limiter, EBU R128 (`-18 LUFS`) loudness scanner, and automatic per-device audio profiles across output switches and hotplug events.
+- **Real-Time Metering & Visualizers**: Post-DSP / pre-volume lock-free stereo tap driving Peak-RMS with Peak Hold, 4x Catmull-Rom True Peak (`dBTP`) with clip latch, ITU-R BS.1770-4 Momentary `LUFS`, Stereo Phase Correlation, and three visualizer modes (`Mirrored Bars`, `Smooth Wave`, `Stereo Oscilloscope`).
+- **Fast Local Library & Curation**: SQLite WAL + FTS5 diacritic-insensitive search (`Ctrl+K`), inline Quick Filter (`Ctrl+F`), fast 250-track batched incremental scanner preserving offline USB/NAS roots, folder browser with breadcrumbs and recursive queue actions, multi-select batch editing/loudness, drag-to-playlist / drag-to-queue, `#EXTM3U` / `.m3u8` round-trip, and `lofty` tag/artwork editing.
+- **Synced Lyrics Power-Up**: Sidecar `.lrc` / `.txt`, embedded tags, and on-demand LRCLIB search picker with duration delta preview, per-track SQLite timing offset (`±100ms` / `Shift ±500ms`), and one-click `.lrc` sidecar saving.
+- **Desktop & Ecosystem Integration**: Drifting cover-hue Now Playing, Always-on-Top Mini Player, Windows SMTC media controls, `ITaskbarList3` progress & thumbnail transport controls, system tray, customizable global Windows hotkeys, Last.fm / ListenBrainz scrobbling with offline SQLite retry queue, Discord Rich Presence, and in-app GitHub Releases update checker.
 
 ---
 
@@ -50,7 +50,7 @@ cargo test --workspace
 ```
 
 > [!NOTE]
-> When **WASAPI Exclusive** is enabled in Settings, Orien matches your DAC's native sample rate and bypasses the Windows mixer. If another application holds exclusive access to the device, playback automatically falls back to Shared mode.
+> When **WASAPI Exclusive** is enabled in Settings, Orien attempts your track's native sample rate first for bit-matched output. If a DAC rejects that rate, Orien negotiates an integer clock-family multiple or nearest supported Exclusive rate (staying isolated from the Windows Shared mixer) and falls back to Shared mode only if the device is busy or rejects all exclusive formats.
 
 ---
 
@@ -59,11 +59,13 @@ cargo test --workspace
 ```mermaid
 flowchart LR
     Decoder["Symphonia Decoder"] --> RG["ReplayGain 2.0 & Crossfade"]
-    RG --> Resampler["Sinc FFT Resampler (rubato)"]
-    Resampler --> EQ["10-Band EQ & Lookahead Limiter"]
-    EQ --> Ring["Lock-Free Ring Buffer (rtrb)"]
-    Ring --> Output["WASAPI Exclusive / Shared (cpal)"]
-    Ring --> Tap["32-Band FFT Spectrum Tap"]
+    RG --> Resampler["Rubato FFT-Sinc Resampler"]
+    Resampler --> DSP["Graphic / Parametric EQ, BS2B & Stereo"]
+    DSP --> Limiter["Soft Limiter"]
+    Limiter --> Tap["Post-DSP Stereo Tap (FFT / LUFS / True Peak)"]
+    Limiter --> Ring["Lock-Free Ring Buffer (rtrb)"]
+    Ring --> Dither["TPDF / HP-TPDF Dithering"]
+    Dither --> Output["WASAPI Exclusive / Shared (cpal)"]
 ```
 
 ---
@@ -71,23 +73,26 @@ flowchart LR
 ## Reference
 
 <details>
-<summary><strong>Keyboard shortcuts</strong></summary>
+<summary><strong>Keyboard shortcuts (press ? or F1 in Orien)</strong></summary>
 
 | Shortcut | Action |
 | :--- | :--- |
 | `Space` | Play or pause |
 | `Left` / `Right` | Seek -5s / +5s |
 | `Ctrl+Left` / `Ctrl+Right` | Previous / Next track |
+| `Up` / `Down` / `Shift+Up` / `Shift+Down` | Move or extend track selection |
+| `Ctrl+A` / `Enter` | Select all visible tracks / Play selection |
+| `F` / `Delete` | Toggle favorite / Remove selected items in playlist |
 | `L` | Cycle A-B waveform loop (`Set A` / `Set B` / `Clear`) |
-| `F` | Toggle favorite on selected or active track |
-| `M` | Toggle mute |
-| `S` / `R` | Toggle shuffle / Cycle repeat mode |
+| `M` / `S` / `R` | Toggle mute / Toggle shuffle / Cycle repeat mode |
 | `Q` | Toggle Queue drawer |
-| `Ctrl+K` / `Ctrl+F` | Open Command Palette |
-| `Ctrl+E` | Toggle Equalizer popover |
+| `Ctrl+K` / `Ctrl+F` | Open Command Palette / Focus view Quick Filter |
+| `Ctrl+E` | Toggle Audio DSP / Equalizer popover |
 | `Ctrl+M` | Switch to Mini Player |
 | `F11` | Toggle Fullscreen Now Playing |
 | `Ctrl+,` | Open Settings |
+| `?` / `Ctrl+/` / `F1` | Open Keyboard Shortcuts modal |
+| `Esc` | Clear filter / selection / close active modal |
 | `Ctrl+Q` | Quit application |
 
 </details>
@@ -96,7 +101,8 @@ flowchart LR
 <summary><strong>Supported audio formats and data paths</strong></summary>
 
 - **Audio Codecs**: `FLAC`, `ALAC`, `M4A`, `MP3`, `WAV`, `AIFF`, `OGG`, `Opus`, `AAC`, `WavPack (WV)`
-- **Playlists & Lyrics**: `.m3u`, `.m3u8` (`#EXTM3U` / `#EXTINF`), embedded and sidecar `.lrc`
+- **Playlists & EQ**: `.m3u`, `.m3u8` (`#EXTM3U` / `#EXTINF`), EqualizerAPO / AutoEQ `.txt` parametric filters
+- **Lyrics**: Embedded tags, sidecar `.lrc` (multi-timestamp, Enhanced LRC inline word stripping, `[offset:]`), `.txt`, and LRCLIB search/fetch
 - **Local Storage (Windows)**:
   - Config: `%APPDATA%\orien\Orien\config\config.toml`
   - Library DB: `%LOCALAPPDATA%\orien\Orien\data\library.db`
@@ -108,9 +114,9 @@ flowchart LR
 
 ## Documentation
 
-- [Architecture](docs/architecture.md): Crate boundaries, lock-free audio DSP pipeline, WASAPI alignment, and SQLite WAL storage.
-- [User Guides](docs/guides.md): Configuring WASAPI Exclusive, EBU R128 loudness analysis, playlists, tag editing, A-B loops, and sleep timer.
-- [Configuration Reference](docs/configuration.md): `config.toml` schema, Windows data paths, keyboard shortcuts, and supported formats.
+- [Architecture](docs/architecture.md): Crate boundaries, lock-free audio DSP pipeline, WASAPI rate negotiation, and SQLite WAL storage.
+- [User Guides](docs/guides.md): Configuring WASAPI Exclusive & DAC capabilities, Parametric/AutoEQ, device profiles, EBU R128 loudness, playlists, tag editing, and synced lyrics.
+- [Configuration Reference](docs/configuration.md): Complete `config.toml` schema, Windows data paths, keyboard shortcuts, and supported formats.
 
 ---
 

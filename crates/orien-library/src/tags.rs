@@ -30,6 +30,15 @@ pub struct AlbumTagUpdate {
     pub genre: Option<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct BatchTrackTagUpdate {
+    pub artist: Option<String>,
+    pub album_artist: Option<String>,
+    pub album: Option<String>,
+    pub year: Option<Option<u32>>,
+    pub genre: Option<Option<String>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ArtworkEdit {
     #[default]
@@ -168,6 +177,64 @@ pub fn write_album_batch_tags(
                 tag.set_genre(genre.trim().to_string());
             } else {
                 tag.remove_genre();
+            }
+            apply_artwork_edit(tag, artwork_edit, pic_bytes.as_deref())?;
+        }
+        tagged
+            .save_to_path(path, WriteOptions::default())
+            .map_err(|e| LibraryError::Tag(e.to_string()))?;
+        if let Some(row) = probe_track_row(path, artwork_cache) {
+            rows.push(row);
+        }
+    }
+
+    Ok(rows)
+}
+
+pub fn write_selection_batch_tags(
+    paths: &[PathBuf],
+    update: &BatchTrackTagUpdate,
+    artwork_edit: &ArtworkEdit,
+    artwork_cache: &ArtworkCache,
+) -> Result<Vec<NewTrackRow>, LibraryError> {
+    let pic_bytes = load_replacement_picture(artwork_edit)?;
+    let mut rows = Vec::with_capacity(paths.len());
+
+    for path in paths {
+        let mut tagged = Probe::open(path)
+            .map_err(|e| LibraryError::Tag(e.to_string()))?
+            .read()
+            .map_err(|e| LibraryError::Tag(e.to_string()))?;
+
+        {
+            let tag = ensure_primary_tag(&mut tagged);
+            if let Some(ref artist) = update.artist {
+                set_or_remove_text(tag, ItemKey::TrackArtist, artist);
+            }
+            if let Some(ref album_artist) = update.album_artist {
+                set_or_remove_text(tag, ItemKey::AlbumArtist, album_artist);
+            }
+            if let Some(ref album) = update.album {
+                set_or_remove_text(tag, ItemKey::AlbumTitle, album);
+            }
+            if let Some(year_opt) = update.year {
+                if let Some(y) = year_opt {
+                    let y_str = y.to_string();
+                    tag.insert_text(ItemKey::Year, y_str.clone());
+                    tag.insert_text(ItemKey::RecordingDate, y_str);
+                } else {
+                    tag.remove_key(ItemKey::Year);
+                    tag.remove_key(ItemKey::RecordingDate);
+                }
+            }
+            if let Some(ref genre_opt) = update.genre {
+                if let Some(genre) = genre_opt
+                    && !genre.trim().is_empty()
+                {
+                    tag.set_genre(genre.trim().to_string());
+                } else {
+                    tag.remove_genre();
+                }
             }
             apply_artwork_edit(tag, artwork_edit, pic_bytes.as_deref())?;
         }
@@ -350,6 +417,82 @@ mod tests {
         )
         .unwrap();
         assert!(cleared.art_hash.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn selection_batch_tags_preserve_untouched_mixed_fields() {
+        let dir = std::env::temp_dir().join(format!("orien_batch_tag_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cache = ArtworkCache::new(dir.join("art_cache"));
+
+        let w1 = dir.join("one.wav");
+        let w2 = dir.join("two.wav");
+        write_synthetic_wav(&w1);
+        write_synthetic_wav(&w2);
+
+        write_track_tags(
+            &w1,
+            &TrackTagUpdate {
+                title: "First".to_string(),
+                artist: "Artist A".to_string(),
+                album_artist: "Various".to_string(),
+                album: "Album One".to_string(),
+                track_number: Some(1),
+                disc_number: None,
+                year: Some(2020),
+                genre: Some("Rock".to_string()),
+            },
+            &ArtworkEdit::Keep,
+            &cache,
+        )
+        .unwrap();
+
+        write_track_tags(
+            &w2,
+            &TrackTagUpdate {
+                title: "Second".to_string(),
+                artist: "Artist B".to_string(),
+                album_artist: "Various".to_string(),
+                album: "Album Two".to_string(),
+                track_number: Some(2),
+                disc_number: None,
+                year: Some(2022),
+                genre: Some("Jazz".to_string()),
+            },
+            &ArtworkEdit::Keep,
+            &cache,
+        )
+        .unwrap();
+
+        let updated = write_selection_batch_tags(
+            &[w1, w2],
+            &BatchTrackTagUpdate {
+                artist: None,
+                album_artist: None,
+                album: None,
+                year: Some(Some(2025)),
+                genre: None,
+            },
+            &ArtworkEdit::Keep,
+            &cache,
+        )
+        .unwrap();
+
+        assert_eq!(updated.len(), 2);
+        assert_eq!(updated[0].title, "First");
+        assert_eq!(updated[0].artist, "Artist A");
+        assert_eq!(updated[0].album, "Album One");
+        assert_eq!(updated[0].year, Some(2025));
+        assert_eq!(updated[0].genre.as_deref(), Some("Rock"));
+
+        assert_eq!(updated[1].title, "Second");
+        assert_eq!(updated[1].artist, "Artist B");
+        assert_eq!(updated[1].album, "Album Two");
+        assert_eq!(updated[1].year, Some(2025));
+        assert_eq!(updated[1].genre.as_deref(), Some("Jazz"));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1,12 +1,205 @@
-use crate::state::{AppState, TrackContextMenu};
+use crate::state::{AppState, Route, TrackContextMenu};
 use gpui::{
-    AnyElement, App, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px, uniform_list,
+    AnyElement, App, AppContext, Context, Entity, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, uniform_list,
 };
-use orien_core::{PlaybackState, Track, TrackId};
+use orien_core::{PlaybackState, PlaylistId, Track, TrackId};
 use orien_library::TrackSort;
 use orien_ui::{Button, Icon, IconButton, Theme, format_duration_ms};
 use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct TrackDragPayload {
+    pub track_ids: Vec<TrackId>,
+    pub label: SharedString,
+    pub subtitle: SharedString,
+}
+
+struct TrackDragPreview {
+    label: SharedString,
+    subtitle: SharedString,
+}
+
+impl Render for TrackDragPreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx);
+        div()
+            .w(px(260.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(6.0))
+            .bg(theme.surface_elevated)
+            .border_1()
+            .border_color(theme.accent_primary)
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text_primary)
+                    .truncate()
+                    .child(self.label.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_secondary)
+                    .truncate()
+                    .child(self.subtitle.clone()),
+            )
+    }
+}
+
+pub(crate) fn render_selection_action_bar(
+    _state: &AppState,
+    entity: &Entity<AppState>,
+    selected: &[Track],
+    playlist_context: Option<(PlaylistId, Vec<i64>)>,
+    cx: &App,
+) -> gpui::Div {
+    let theme = Theme::get(cx);
+    let count = selected.len();
+    let all_fav = !selected.is_empty() && selected.iter().all(|t| t.is_favorite);
+    let ids: Vec<TrackId> = selected.iter().map(|t| t.id).collect();
+    let tracks_play = selected.to_vec();
+    let tracks_tags = selected.to_vec();
+    let tracks_loud = selected.to_vec();
+    let summary: SharedString = format!("{count} tracks selected").into();
+
+    let e_play = entity.clone();
+    let e_next = entity.clone();
+    let e_q = entity.clone();
+    let e_pl = entity.clone();
+    let e_fav = entity.clone();
+    let e_tags = entity.clone();
+    let e_loud = entity.clone();
+    let e_rm = entity.clone();
+    let e_clear = entity.clone();
+
+    let ids_next = ids.clone();
+    let ids_q = ids.clone();
+    let ids_pl = ids.clone();
+    let ids_fav = ids;
+
+    div()
+        .w_full()
+        .px(px(24.0))
+        .py(px(8.0))
+        .bg(theme.surface_elevated)
+        .border_b_1()
+        .border_color(theme.border_subtle)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(theme.accent_muted)
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text_primary)
+                        .child(format!("{count} selected")),
+                )
+                .child(
+                    Button::new("sel-play-btn", "Play")
+                        .primary(true)
+                        .icon(Icon::Play)
+                        .on_click(move |_, _, cx| {
+                            e_play.update(cx, |s, cx| s.play_selected_tracks(&tracks_play, cx));
+                        }),
+                )
+                .child(
+                    Button::new("sel-next-btn", "Play Next")
+                        .icon(Icon::Next)
+                        .on_click(move |_, _, cx| {
+                            e_next.update(cx, |s, cx| s.play_next_tracks(&ids_next, cx));
+                        }),
+                )
+                .child(
+                    Button::new("sel-queue-btn", "Queue")
+                        .icon(Icon::Queue)
+                        .on_click(move |_, _, cx| {
+                            e_q.update(cx, |s, cx| s.enqueue_tracks(&ids_q, cx));
+                        }),
+                )
+                .child(
+                    Button::new("sel-pl-btn", "Add to Playlist")
+                        .icon(Icon::Playlist)
+                        .on_click(move |_, win, cx| {
+                            let s_text = summary.to_string();
+                            e_pl.update(cx, |s, cx| {
+                                s.open_add_to_playlist_modal(ids_pl.clone(), s_text, win, cx)
+                            });
+                        }),
+                )
+                .child(
+                    Button::new(
+                        "sel-fav-btn",
+                        if all_fav { "Unfavorite" } else { "Favorite" },
+                    )
+                    .icon(if all_fav {
+                        Icon::HeartFilled
+                    } else {
+                        Icon::Heart
+                    })
+                    .on_click(move |_, _, cx| {
+                        e_fav.update(cx, |s, cx| s.set_favorites_batch(&ids_fav, !all_fav, cx));
+                    }),
+                )
+                .child(
+                    Button::new("sel-tags-btn", "Edit Tags")
+                        .icon(Icon::Edit)
+                        .on_click(move |_, win, cx| {
+                            e_tags.update(cx, |s, cx| {
+                                s.open_selection_tag_editor(tracks_tags.clone(), win, cx)
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("sel-loudness-btn", "Loudness")
+                        .icon(Icon::Spectrum)
+                        .on_click(move |_, _, cx| {
+                            e_loud.update(cx, |s, cx| {
+                                s.analyze_tracks_loudness(tracks_loud.clone(), cx)
+                            });
+                        }),
+                )
+                .when_some(playlist_context, |el, (pid, item_ids)| {
+                    el.child(
+                        Button::new("sel-pl-rm-btn", "Remove")
+                            .icon(Icon::Trash)
+                            .on_click(move |_, _, cx| {
+                                e_rm.update(cx, |s, cx| {
+                                    s.remove_playlist_items(pid, item_ids.clone(), cx)
+                                });
+                            }),
+                    )
+                }),
+        )
+        .child(
+            Button::new("sel-clear-btn", "Clear")
+                .icon(Icon::Close)
+                .on_click(move |_, _, cx| {
+                    e_clear.update(cx, |s, cx| {
+                        s.clear_track_selection();
+                        cx.notify();
+                    });
+                }),
+        )
+}
 
 pub(crate) fn render_quick_filter_bar(
     state: &AppState,
@@ -69,7 +262,10 @@ pub fn render_track_table(
     let playback_playing = state.playback_state == PlaybackState::Playing;
     let position_ms = state.position_ms;
     let selected_idx = state.selected_track_index;
+    let selected_indices = state.selected_track_indices.clone();
+    let multi_selected = selected_indices.len() >= 2;
     let show_quick_filter = state.route_supports_quick_filter();
+    let show_quick_filter_bar = show_quick_filter && !matches!(state.route, Route::Folders);
     let total_unfiltered = tracks.len();
     let filtered = if show_quick_filter {
         state.filtered_tracks(tracks)
@@ -77,6 +273,16 @@ pub fn render_track_table(
         Arc::clone(tracks)
     };
     let track_count = filtered.len();
+    let selected_bar_tracks: Vec<Track> = if multi_selected {
+        selected_indices
+            .iter()
+            .filter_map(|&i| filtered.get(i).cloned())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let selected_drag_ids: Arc<Vec<TrackId>> =
+        Arc::new(selected_bar_tracks.iter().map(|t| t.id).collect());
     let tracks_arc = Arc::clone(&filtered);
     let tracks_for_shuffle = Arc::clone(&filtered);
     let entity_for_list = entity.clone();
@@ -123,6 +329,7 @@ pub fn render_track_table(
             .on_click(move |_, _, cx| {
                 e.update(cx, |s, cx| {
                     s.sort = next_sort;
+                    s.clear_track_selection();
                     s.reload_library_async(cx);
                     cx.notify();
                 });
@@ -154,8 +361,10 @@ pub fn render_track_table(
                 .border_b_1()
                 .border_color(border)
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(px(10.0))
                 .child(
                     div()
                         .text_lg()
@@ -168,7 +377,7 @@ pub fn render_track_table(
                         .flex()
                         .items_center()
                         .gap(px(12.0))
-                        .when(show_quick_filter, |el| {
+                        .when(show_quick_filter_bar, |el| {
                             el.child(render_quick_filter_bar(
                                 state,
                                 entity,
@@ -178,7 +387,7 @@ pub fn render_track_table(
                                 cx,
                             ))
                         })
-                        .when(!show_quick_filter, |el| {
+                        .when(!show_quick_filter_bar, |el| {
                             el.child(
                                 div()
                                     .text_xs()
@@ -199,6 +408,15 @@ pub fn render_track_table(
                         }),
                 ),
         )
+        .when(selected_bar_tracks.len() >= 2, |el| {
+            el.child(render_selection_action_bar(
+                state,
+                entity,
+                &selected_bar_tracks,
+                None,
+                cx,
+            ))
+        })
         .child(
             div()
                 .w_full()
@@ -292,7 +510,8 @@ pub fn render_track_table(
                         .map(|idx| {
                             let t = &tracks_arc[idx];
                             let is_playing = active_id == Some(t.id);
-                            let is_selected = selected_idx == Some(idx);
+                            let is_selected =
+                                selected_indices.contains(&idx) || selected_idx == Some(idx);
                             let num_str: SharedString = t
                                 .track_number
                                 .map(|n| n.to_string())
@@ -310,7 +529,23 @@ pub fn render_track_table(
                             let ctx_entity = entity_for_list.clone();
                             let fav_entity = entity_for_list.clone();
                             let tracks_for_play = Arc::clone(&tracks_arc);
-                            let track_for_ctx = t.clone();
+                            let tracks_for_ctx = Arc::clone(&tracks_arc);
+
+                            let drag_payload = if selected_drag_ids.len() >= 2
+                                && selected_indices.contains(&idx)
+                            {
+                                TrackDragPayload {
+                                    track_ids: selected_drag_ids.as_ref().clone(),
+                                    label: format!("{} tracks", selected_drag_ids.len()).into(),
+                                    subtitle: "Drop onto a playlist or queue".into(),
+                                }
+                            } else {
+                                TrackDragPayload {
+                                    track_ids: vec![tid],
+                                    label: title_str.clone(),
+                                    subtitle: artist_str.clone(),
+                                }
+                            };
 
                             let row_bg = if is_playing || is_selected {
                                 surface_active
@@ -337,10 +572,19 @@ pub fn render_track_table(
                                     })
                                 })
                                 .cursor_pointer()
+                                .on_drag(drag_payload, |item, _, _, cx| {
+                                    cx.new(|_| TrackDragPreview {
+                                        label: item.label.clone(),
+                                        subtitle: item.subtitle.clone(),
+                                    })
+                                })
                                 .on_click(move |ev, _, cx| {
+                                    let mods = ev.modifiers();
+                                    let ctrl = mods.control || mods.platform;
+                                    let shift = mods.shift;
                                     row_entity.update(cx, |s, cx| {
-                                        s.selected_track_index = Some(idx);
-                                        if ev.click_count() >= 2 {
+                                        s.select_track_row(idx, ctrl, shift, tracks_for_play.len());
+                                        if !ctrl && !shift && ev.click_count() >= 2 {
                                             s.play_tracks_at(&tracks_for_play, idx, cx);
                                         } else {
                                             cx.notify();
@@ -349,11 +593,15 @@ pub fn render_track_table(
                                 })
                                 .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
                                     ctx_entity.update(cx, |s, cx| {
-                                        s.selected_track_index = Some(idx);
-                                        s.context_menu = Some(TrackContextMenu {
-                                            track: track_for_ctx.clone(),
-                                            position: ev.position,
-                                        });
+                                        s.prepare_context_menu_selection(idx, tracks_for_ctx.len());
+                                        let selected = s.selected_tracks();
+                                        if !selected.is_empty() {
+                                            s.context_menu = Some(TrackContextMenu {
+                                                tracks: selected,
+                                                position: ev.position,
+                                                playlist_removal: None,
+                                            });
+                                        }
                                         cx.notify();
                                     });
                                 })
@@ -448,6 +696,7 @@ pub fn render_track_table(
                         .collect()
                 },
             )
+            .track_scroll(&state.track_list_scroll)
             .flex_1()
             .into_any_element()
         })
@@ -456,6 +705,10 @@ pub fn render_track_table(
 trait WhenExt: Sized {
     fn when(self, condition: bool, f: impl FnOnce(Self) -> Self) -> Self {
         if condition { f(self) } else { self }
+    }
+
+    fn when_some<T>(self, opt: Option<T>, f: impl FnOnce(Self, T) -> Self) -> Self {
+        if let Some(v) = opt { f(self, v) } else { self }
     }
 }
 
