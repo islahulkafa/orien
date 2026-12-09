@@ -87,7 +87,7 @@ impl RenderOnce for IconButton {
             .id(self.id)
             .w(px(self.size))
             .h(px(self.size))
-            .rounded(px(4.0))
+            .rounded(px(8.0))
             .flex()
             .items_center()
             .justify_center()
@@ -109,12 +109,21 @@ impl RenderOnce for IconButton {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonVariant {
+    Secondary,
+    Primary,
+    Ghost,
+    Danger,
+}
+
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
     label: SharedString,
     icon: Option<Icon>,
-    primary: bool,
+    variant: ButtonVariant,
+    compact: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -124,7 +133,8 @@ impl Button {
             id: id.into(),
             label: label.into(),
             icon: None,
-            primary: false,
+            variant: ButtonVariant::Secondary,
+            compact: false,
             on_click: None,
         }
     }
@@ -134,8 +144,22 @@ impl Button {
         self
     }
 
+    pub fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
     pub fn primary(mut self, primary: bool) -> Self {
-        self.primary = primary;
+        self.variant = if primary {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        };
         self
     }
 
@@ -151,32 +175,51 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::get(cx);
-        let (bg, fg, border, hover_bg) = if self.primary {
-            (
-                theme.accent_primary,
-                theme.accent_fg,
-                theme.accent_primary,
-                theme.accent_primary.opacity(0.88),
-            )
-        } else {
-            (
+        let (bg, fg, border, hover_bg) = match self.variant {
+            ButtonVariant::Primary => (
+                theme.action_primary_bg,
+                theme.action_primary_fg,
+                theme.action_primary_bg,
+                theme.action_primary_bg.opacity(0.88),
+            ),
+            ButtonVariant::Secondary => (
                 theme.surface_elevated,
                 theme.text_primary,
                 theme.border_subtle,
                 theme.surface_hover,
-            )
+            ),
+            ButtonVariant::Ghost => (
+                gpui::transparent_black(),
+                theme.text_secondary,
+                gpui::transparent_black(),
+                theme.surface_hover,
+            ),
+            ButtonVariant::Danger => (
+                theme.surface_elevated,
+                theme.status_danger,
+                theme.status_danger.opacity(0.35),
+                theme.status_danger.opacity(0.14),
+            ),
         };
+
+        let height = if self.compact { px(28.0) } else { px(32.0) };
+        let px_pad = if self.compact { px(10.0) } else { px(12.0) };
 
         let mut el = div()
             .id(self.id)
-            .px(px(12.0))
-            .h(px(28.0))
-            .rounded(px(6.0))
+            .px(px_pad)
+            .h(height)
+            .rounded(px(8.0))
             .border_1()
             .border_color(border)
             .bg(bg)
             .text_color(fg)
             .text_xs()
+            .font_weight(if self.variant == ButtonVariant::Primary {
+                gpui::FontWeight::MEDIUM
+            } else {
+                gpui::FontWeight::NORMAL
+            })
             .flex()
             .items_center()
             .justify_center()

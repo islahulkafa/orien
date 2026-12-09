@@ -14,7 +14,7 @@ use orien_platform::{
     IpcCommand, SingleInstanceGuard, TrayCommand, hide_window, is_window_visible,
     reveal_in_file_manager, show_and_focus_window,
 };
-use orien_ui::{ContextMenu, Icon, Theme, Titlebar};
+use orien_ui::{ContextMenu, FONT_SANS, Icon, Theme, Titlebar};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -860,6 +860,7 @@ impl Render for OrienShell {
                     .update(cx, |s, cx| s.handle_external_paths(list, cx));
             }))
             .size_full()
+            .font_family(FONT_SANS)
             .bg(theme.surface_base)
             .text_color(theme.text_primary)
             .flex()

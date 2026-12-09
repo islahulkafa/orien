@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.0.2-beta"
+  #define MyAppVersion "0.0.3-beta"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\..\target\release\orien.exe"

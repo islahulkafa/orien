@@ -6,7 +6,9 @@ use gpui::{
 };
 use orien_core::{ArtistId, ArtistSort};
 use orien_library::ArtSize;
-use orien_ui::{Button, Icon, IconButton, Theme, format_duration_ms};
+use orien_ui::{
+    Button, FONT_MONO, Icon, IconButton, SegmentButton, SegmentedTray, Theme, format_duration_ms,
+};
 
 pub fn render_artist_grid(
     state: &AppState,
@@ -21,14 +23,16 @@ pub fn render_artist_grid(
     let border = theme.border_subtle;
     let text_primary = theme.text_primary;
     let text_muted = theme.text_muted;
-    let accent_muted = theme.accent_muted;
-    let accent_primary = theme.accent_primary;
+    let text_secondary = theme.text_secondary;
 
     let viewport_w: f32 = window.viewport_size().width.into();
-    let sidebar_w = 232.0;
+    let sidebar_w = 240.0;
     let queue_w = if state.show_queue { 300.0 } else { 0.0 };
-    let avail_w = (viewport_w - sidebar_w - queue_w - 40.0).max(220.0);
+    let avail_w = (viewport_w - sidebar_w - queue_w - 48.0).max(240.0);
     let cols = ((avail_w / 195.0).floor() as usize).clamp(2, 8);
+    let avatar_size = ((avail_w - 16.0 * (cols.saturating_sub(1) as f32)) / cols as f32 * 0.72)
+        .floor()
+        .clamp(96.0, 144.0);
 
     let total_unfiltered = state.artists.len();
     let artists = state.filtered_artists();
@@ -54,11 +58,9 @@ pub fn render_artist_grid(
         } else {
             label.into()
         };
-        Button::new(id, pill_label)
-            .primary(active)
-            .on_click(move |_, _, cx| {
-                e.update(cx, |s, cx| s.set_artist_sort(next, cx));
-            })
+        SegmentButton::new(id, pill_label, active).on_click(move |_, _, cx| {
+            e.update(cx, |s, cx| s.set_artist_sort(next, cx));
+        })
     };
 
     div()
@@ -71,23 +73,23 @@ pub fn render_artist_grid(
         .child(
             div()
                 .px(px(24.0))
-                .py(px(14.0))
+                .py(px(16.0))
                 .border_b_1()
                 .border_color(border)
                 .flex()
                 .flex_col()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .items_center()
                         .justify_between()
-                        .gap(px(10.0))
+                        .gap(px(12.0))
                         .child(
                             div()
-                                .text_lg()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_size(px(20.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(text_primary)
                                 .child("Artists"),
                         )
@@ -105,35 +107,32 @@ pub fn render_artist_grid(
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
+                        .child(div().text_xs().text_color(text_muted).child("Sort"))
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(text_muted)
-                                .mr(px(2.0))
-                                .child("Sort:"),
-                        )
-                        .child(sort_pill(
-                            "art-sort-name",
-                            "Name",
-                            ArtistSort::NameAsc,
-                            ArtistSort::NameDesc,
-                            cur_sort.toggle_name(),
-                        ))
-                        .child(sort_pill(
-                            "art-sort-albums",
-                            "Albums",
-                            ArtistSort::AlbumsAsc,
-                            ArtistSort::AlbumsDesc,
-                            cur_sort.toggle_albums(),
-                        ))
-                        .child(sort_pill(
-                            "art-sort-tracks",
-                            "Tracks",
-                            ArtistSort::TracksAsc,
-                            ArtistSort::TracksDesc,
-                            cur_sort.toggle_tracks(),
-                        )),
+                            SegmentedTray::new()
+                                .child(sort_pill(
+                                    "art-sort-name",
+                                    "Name",
+                                    ArtistSort::NameAsc,
+                                    ArtistSort::NameDesc,
+                                    cur_sort.toggle_name(),
+                                ))
+                                .child(sort_pill(
+                                    "art-sort-albums",
+                                    "Albums",
+                                    ArtistSort::AlbumsAsc,
+                                    ArtistSort::AlbumsDesc,
+                                    cur_sort.toggle_albums(),
+                                ))
+                                .child(sort_pill(
+                                    "art-sort-tracks",
+                                    "Tracks",
+                                    ArtistSort::TracksAsc,
+                                    ArtistSort::TracksDesc,
+                                    cur_sort.toggle_tracks(),
+                                )),
+                        ),
                 ),
         )
         .child(if artists.is_empty() {
@@ -183,11 +182,8 @@ pub fn render_artist_grid(
                                     .id(("artist-card", i))
                                     .flex_1()
                                     .min_w_0()
-                                    .p(px(14.0))
-                                    .rounded(px(6.0))
-                                    .bg(surface_elevated)
-                                    .border_1()
-                                    .border_color(border)
+                                    .p(px(8.0))
+                                    .rounded(px(12.0))
                                     .flex()
                                     .flex_col()
                                     .items_center()
@@ -201,10 +197,10 @@ pub fn render_artist_grid(
                                     })
                                     .child(
                                         div()
-                                            .w(px(112.0))
-                                            .h(px(112.0))
+                                            .w(px(avatar_size))
+                                            .h(px(avatar_size))
                                             .rounded_full()
-                                            .bg(accent_muted)
+                                            .bg(surface_elevated)
                                             .border_1()
                                             .border_color(border)
                                             .overflow_hidden()
@@ -215,13 +211,14 @@ pub fn render_artist_grid(
                                                 img(p)
                                                     .w_full()
                                                     .h_full()
+                                                    .rounded_full()
                                                     .object_fit(gpui::ObjectFit::Cover)
                                                     .into_any_element()
                                             } else {
                                                 div()
                                                     .text_2xl()
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(accent_primary)
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(text_secondary)
                                                     .child(initials)
                                                     .into_any_element()
                                             }),
@@ -229,21 +226,29 @@ pub fn render_artist_grid(
                                     .child(
                                         div()
                                             .w_full()
-                                            .text_center()
-                                            .text_sm()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(text_primary)
-                                            .truncate()
-                                            .child(name),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .text_center()
-                                            .text_xs()
-                                            .text_color(text_muted)
-                                            .truncate()
-                                            .child(meta),
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .text_center()
+                                                    .text_sm()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(text_primary)
+                                                    .truncate()
+                                                    .child(name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .text_center()
+                                                    .font_family(FONT_MONO)
+                                                    .text_size(px(11.0))
+                                                    .text_color(text_muted)
+                                                    .truncate()
+                                                    .child(meta),
+                                            ),
                                     )
                                     .into_any_element(),
                             );
@@ -256,7 +261,7 @@ pub fn render_artist_grid(
                             .px(px(20.0))
                             .py(px(8.0))
                             .flex()
-                            .gap(px(14.0))
+                            .gap(px(16.0))
                             .children(cards)
                     })
                     .collect()
@@ -322,13 +327,10 @@ pub fn render_artist_detail(
         album_cards.push(
             div()
                 .id(("artist-alb", idx))
-                .w(px(148.0))
+                .w(px(140.0))
                 .flex_shrink_0()
-                .p(px(8.0))
-                .rounded(px(6.0))
-                .bg(theme.surface_elevated)
-                .border_1()
-                .border_color(theme.border_subtle)
+                .p(px(4.0))
+                .rounded(px(10.0))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
@@ -341,10 +343,10 @@ pub fn render_artist_detail(
                 })
                 .child(
                     div()
-                        .w(px(130.0))
-                        .h(px(130.0))
-                        .rounded(px(4.0))
-                        .bg(theme.surface_base)
+                        .w(px(132.0))
+                        .h(px(132.0))
+                        .rounded(px(8.0))
+                        .bg(theme.surface_recessed)
                         .border_1()
                         .border_color(theme.border_subtle)
                         .overflow_hidden()
@@ -355,6 +357,7 @@ pub fn render_artist_detail(
                             img(p)
                                 .w_full()
                                 .h_full()
+                                .rounded(px(8.0))
                                 .object_fit(gpui::ObjectFit::Cover)
                                 .into_any_element()
                         } else {
@@ -371,7 +374,13 @@ pub fn render_artist_detail(
                         .truncate()
                         .child(alb_title),
                 )
-                .child(div().text_xs().text_color(theme.text_muted).child(alb_meta)),
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(alb_meta),
+                ),
         );
     }
 
@@ -384,7 +393,7 @@ pub fn render_artist_detail(
         .overflow_hidden()
         .child(
             div()
-                .px(px(20.0))
+                .px(px(24.0))
                 .py(px(16.0))
                 .border_b_1()
                 .border_color(theme.border_subtle)
@@ -396,10 +405,10 @@ pub fn render_artist_detail(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(14.0))
+                        .gap(px(12.0))
                         .child(
                             IconButton::new("back-to-artists", Icon::ChevronLeft)
-                                .size(30.0)
+                                .size(32.0)
                                 .icon_size(16.0)
                                 .on_click(move |_, _, cx| {
                                     back_entity.update(cx, |s, cx| s.set_route(Route::Artists, cx));
@@ -410,7 +419,7 @@ pub fn render_artist_detail(
                                 .w(px(56.0))
                                 .h(px(56.0))
                                 .rounded_full()
-                                .bg(theme.accent_muted)
+                                .bg(theme.surface_elevated)
                                 .border_1()
                                 .border_color(theme.border_subtle)
                                 .overflow_hidden()
@@ -421,13 +430,14 @@ pub fn render_artist_detail(
                                     img(p)
                                         .w_full()
                                         .h_full()
+                                        .rounded_full()
                                         .object_fit(gpui::ObjectFit::Cover)
                                         .into_any_element()
                                 } else {
                                     div()
                                         .text_base()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(theme.accent_primary)
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(theme.text_secondary)
                                         .child(initials)
                                         .into_any_element()
                                 }),
@@ -439,14 +449,15 @@ pub fn render_artist_detail(
                                 .gap(px(2.0))
                                 .child(
                                     div()
-                                        .text_lg()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_size(px(20.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(theme.text_primary)
                                         .child(name),
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.0))
                                         .text_color(theme.text_secondary)
                                         .child(stats),
                                 ),
@@ -457,16 +468,19 @@ pub fn render_artist_detail(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(Button::new("shuffle-artist-btn", "Shuffle").on_click(
-                            move |_, _, cx| {
-                                shuffle_entity.update(cx, |s, cx| {
-                                    s.shuffle_play_tracks(&shuffle_tracks, cx);
-                                });
-                            },
-                        ))
+                        .child(
+                            Button::new("shuffle-artist-btn", "Shuffle")
+                                .compact(true)
+                                .on_click(move |_, _, cx| {
+                                    shuffle_entity.update(cx, |s, cx| {
+                                        s.shuffle_play_tracks(&shuffle_tracks, cx);
+                                    });
+                                }),
+                        )
                         .child(
                             Button::new("play-artist-btn", "Play All")
                                 .primary(true)
+                                .compact(true)
                                 .on_click(move |_, _, cx| {
                                     play_entity.update(cx, |s, cx| {
                                         if !play_tracks.is_empty() {

@@ -144,7 +144,7 @@ impl Element for ToggleSwitch {
             });
         }
 
-        let off = theme.border_strong;
+        let off = theme.surface_active;
         let on = theme.accent_primary;
         let track_color = Hsla {
             h: lerp_hue(off.h, on.h, t),
@@ -152,13 +152,19 @@ impl Element for ToggleSwitch {
             l: off.l + (on.l - off.l) * t,
             a: off.a + (on.a - off.a) * t,
         };
+        let track_border = Hsla {
+            h: theme.border_strong.h,
+            s: theme.border_strong.s,
+            l: theme.border_strong.l,
+            a: theme.border_strong.a * (1.0 - t),
+        };
 
         window.paint_quad(gpui::quad(
             bounds,
             gpui::Corners::all(px(10.0)),
             track_color,
-            px(0.0),
-            gpui::transparent_black(),
+            px(1.0),
+            track_border,
             gpui::BorderStyle::Solid,
         ));
 
@@ -167,11 +173,16 @@ impl Element for ToggleSwitch {
         let thumb_x = bounds.origin.x + px(2.0) + travel * t;
         let thumb_y = bounds.origin.y + (bounds.size.height - thumb_d) * 0.5;
         let thumb_bounds = Bounds::new(Point::new(thumb_x, thumb_y), size(thumb_d, thumb_d));
+        let thumb_color = if theme.is_dark {
+            gpui::rgb(0xF4F4F6)
+        } else {
+            gpui::rgb(0xFFFFFF)
+        };
 
         window.paint_quad(gpui::quad(
             thumb_bounds,
             gpui::Corners::all(px(8.0)),
-            gpui::rgb(0xFFFFFF),
+            thumb_color,
             px(0.0),
             gpui::transparent_black(),
             gpui::BorderStyle::Solid,

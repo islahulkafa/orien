@@ -4,7 +4,10 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 use orien_core::{Bs2bPreset, EQ_BAND_LABELS, EqMode, EqPreset};
-use orien_ui::{Button, EqCurveGraph, Icon, Slider, Theme, ToggleSwitch, VerticalSlider};
+use orien_ui::{
+    Button, EqCurveGraph, FONT_MONO, Icon, SegmentButton, SegmentedTray, Slider, Theme,
+    ToggleSwitch, VerticalSlider,
+};
 
 pub fn render_eq_popover(
     state: &AppState,
@@ -78,12 +81,13 @@ pub fn render_eq_popover(
                         .child(
                             div()
                                 .px(px(8.0))
-                                .py(px(2.0))
+                                .py(px(3.0))
                                 .rounded(px(4.0))
-                                .bg(theme.surface_base)
+                                .bg(theme.surface_recessed)
                                 .border_1()
                                 .border_color(theme.border_subtle)
-                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
                                 .text_color(status_color)
                                 .child(status_label),
                         ),
@@ -92,24 +96,37 @@ pub fn render_eq_popover(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
-                            Button::new("dsp-tab-eq", "Equalizer")
-                                .primary(state.dsp_popover_tab == DspPopoverTab::Equalizer)
-                                .on_click(move |_, _, cx| {
-                                    e_tab_eq.update(cx, |s, cx| {
-                                        s.set_dsp_popover_tab(DspPopoverTab::Equalizer, cx)
-                                    });
-                                }),
-                        )
-                        .child(
-                            Button::new("dsp-tab-spatial", "Spatial & Stereo")
-                                .primary(state.dsp_popover_tab == DspPopoverTab::Spatial)
-                                .on_click(move |_, _, cx| {
-                                    e_tab_sp.update(cx, |s, cx| {
-                                        s.set_dsp_popover_tab(DspPopoverTab::Spatial, cx)
-                                    });
-                                }),
+                            SegmentedTray::new()
+                                .child(
+                                    SegmentButton::new(
+                                        "dsp-tab-eq",
+                                        "Equalizer",
+                                        state.dsp_popover_tab == DspPopoverTab::Equalizer,
+                                    )
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            e_tab_eq.update(cx, |s, cx| {
+                                                s.set_dsp_popover_tab(DspPopoverTab::Equalizer, cx)
+                                            });
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    SegmentButton::new(
+                                        "dsp-tab-spatial",
+                                        "Spatial & Stereo",
+                                        state.dsp_popover_tab == DspPopoverTab::Spatial,
+                                    )
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            e_tab_sp.update(cx, |s, cx| {
+                                                s.set_dsp_popover_tab(DspPopoverTab::Spatial, cx)
+                                            });
+                                        },
+                                    ),
+                                ),
                         )
                         .child(
                             Button::new(
@@ -120,6 +137,7 @@ pub fn render_eq_popover(
                                     "Direct"
                                 },
                             )
+                            .compact(true)
                             .primary(dsp.bypass_all)
                             .on_click(move |_, _, cx| {
                                 e_bypass.update(cx, |s, cx| {
@@ -151,23 +169,26 @@ fn render_equalizer_tab(state: &AppState, entity: &Entity<AppState>, cx: &App) -
         .items_center()
         .justify_between()
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
+            SegmentedTray::new()
                 .child(
-                    Button::new("eq-mode-graphic", "10-Band Graphic")
-                        .primary(eq.mode == EqMode::Graphic)
-                        .on_click(move |_, _, cx| {
-                            e_mode_g.update(cx, |s, cx| s.set_eq_mode(EqMode::Graphic, cx));
-                        }),
+                    SegmentButton::new(
+                        "eq-mode-graphic",
+                        "10-Band Graphic",
+                        eq.mode == EqMode::Graphic,
+                    )
+                    .on_click(move |_, _, cx| {
+                        e_mode_g.update(cx, |s, cx| s.set_eq_mode(EqMode::Graphic, cx));
+                    }),
                 )
                 .child(
-                    Button::new("eq-mode-parametric", "Parametric / AutoEQ")
-                        .primary(eq.mode == EqMode::Parametric)
-                        .on_click(move |_, _, cx| {
-                            e_mode_p.update(cx, |s, cx| s.set_eq_mode(EqMode::Parametric, cx));
-                        }),
+                    SegmentButton::new(
+                        "eq-mode-parametric",
+                        "Parametric / AutoEQ",
+                        eq.mode == EqMode::Parametric,
+                    )
+                    .on_click(move |_, _, cx| {
+                        e_mode_p.update(cx, |s, cx| s.set_eq_mode(EqMode::Parametric, cx));
+                    }),
                 ),
         )
         .child(
@@ -175,14 +196,14 @@ fn render_equalizer_tab(state: &AppState, entity: &Entity<AppState>, cx: &App) -
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .child(
-                    Button::new("eq-reset-btn", "Reset").on_click(move |_, _, cx| {
+                .child(Button::new("eq-reset-btn", "Reset").compact(true).on_click(
+                    move |_, _, cx| {
                         e_reset.update(cx, |s, cx| match s.config.eq.mode {
                             EqMode::Graphic => s.reset_eq(cx),
                             EqMode::Parametric => s.reset_parametric_eq(cx),
                         });
-                    }),
-                )
+                    },
+                ))
                 .child(ToggleSwitch::new("eq-master-toggle", eq.enabled).on_toggle(
                     move |_, _, cx| {
                         e_toggle.update(cx, |s, cx| s.set_eq_enabled(!s.config.eq.enabled, cx));
@@ -807,19 +828,16 @@ fn render_spatial_tab(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                         ),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(6.0))
-                        .children(Bs2bPreset::ALL.into_iter().enumerate().map(|(idx, preset)| {
+                    SegmentedTray::new().children(
+                        Bs2bPreset::ALL.into_iter().enumerate().map(|(idx, preset)| {
                             let e = entity.clone();
                             let active = bs2b.enabled && bs2b.preset == preset;
-                            Button::new(("dsp-bs2b-preset", idx), preset.label())
-                                .primary(active)
+                            SegmentButton::new(("dsp-bs2b-preset", idx), preset.label(), active)
                                 .on_click(move |_, _, cx| {
                                     e.update(cx, |s, cx| s.set_bs2b_preset(preset, cx));
                                 })
-                        })),
+                        }),
+                    ),
                 )
                 .child(
                     div()

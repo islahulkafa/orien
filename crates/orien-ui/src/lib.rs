@@ -3,11 +3,12 @@ pub mod icons;
 pub mod theme;
 
 pub use components::{
-    AudioMeterPanel, Button, ContextMenu, EqCurveGraph, IconButton, Slider, SpectrumBar, TextInput,
-    Titlebar, ToggleSwitch, VerticalSlider, WaveformBar, create_text_input,
+    AudioMeterPanel, Button, ButtonVariant, ContextMenu, EqCurveGraph, IconButton, SegmentButton,
+    SegmentedTray, Slider, SpectrumBar, TextInput, Titlebar, ToggleSwitch, VerticalSlider,
+    WaveformBar, create_text_input,
 };
 pub use icons::{Icon, OrienAssets};
-pub use theme::Theme;
+pub use theme::{FONT_MONO, FONT_SANS, Theme};
 
 /// Formats milliseconds as `M:SS` or `H:MM:SS` for tabular display.
 pub fn format_duration_ms(ms: u64) -> String {

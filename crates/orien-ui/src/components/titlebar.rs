@@ -1,4 +1,4 @@
-use crate::{Icon, IconButton, Theme};
+use crate::{FONT_MONO, Icon, IconButton, Theme};
 use gpui::{
     App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px,
@@ -64,6 +64,7 @@ impl RenderOnce for Titlebar {
         let is_dark = theme.is_dark;
         let bg = theme.surface_sidebar;
         let border = theme.border_subtle;
+        let recessed = theme.surface_recessed;
         let elevated = theme.surface_elevated;
         let hover_bg = theme.surface_hover;
         let text_primary = theme.text_primary;
@@ -72,11 +73,11 @@ impl RenderOnce for Titlebar {
 
         let mut search_pill = div()
             .id("titlebar-search-trigger")
-            .w(px(360.0))
+            .w(px(340.0))
             .h(px(28.0))
-            .px(px(12.0))
-            .rounded(px(6.0))
-            .bg(elevated)
+            .px(px(10.0))
+            .rounded(px(8.0))
+            .bg(recessed)
             .border_1()
             .border_color(border)
             .flex()
@@ -103,10 +104,9 @@ impl RenderOnce for Titlebar {
                     .px(px(6.0))
                     .py(px(2.0))
                     .rounded(px(4.0))
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
-                    .text_xs()
+                    .bg(elevated)
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.0))
                     .text_color(text_muted)
                     .child("Ctrl+K"),
             );
@@ -119,7 +119,7 @@ impl RenderOnce for Titlebar {
             "titlebar-theme-toggle",
             if is_dark { Icon::Sun } else { Icon::Moon },
         )
-        .size(26.0)
+        .size(28.0)
         .icon_size(14.0);
         if let Some(handler) = self.on_toggle_theme {
             theme_btn = theme_btn.on_click(move |ev, win, cx| handler(ev, win, cx));
@@ -153,7 +153,7 @@ impl RenderOnce for Titlebar {
         let is_mac = cfg!(target_os = "macos");
 
         div()
-            .h(px(40.0))
+            .h(px(44.0))
             .w_full()
             .bg(bg)
             .border_b_1()
@@ -171,11 +171,11 @@ impl RenderOnce for Titlebar {
                     .gap(px(8.0))
                     .when(is_mac, |el| el.pl(px(64.0)))
                     .window_control_area(WindowControlArea::Drag)
-                    .child(Icon::OrienMark.svg(20.0, text_primary))
+                    .child(Icon::OrienMark.svg(18.0, text_primary))
                     .child(
                         div()
                             .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(text_primary)
                             .child(self.title),
                     ),
@@ -193,13 +193,13 @@ impl RenderOnce for Titlebar {
                     .flex()
                     .items_center()
                     .when_some(update_pill, |el, pill| el.child(pill))
-                    .child(div().mr(px(6.0)).child(theme_btn))
+                    .child(div().mr(px(8.0)).child(theme_btn))
                     .when(!is_mac, |el| {
                         let is_max = window.is_maximized();
                         el.child(
                             div()
                                 .id("win-min")
-                                .w(px(38.0))
+                                .w(px(40.0))
                                 .h_full()
                                 .flex()
                                 .items_center()
@@ -212,7 +212,7 @@ impl RenderOnce for Titlebar {
                         .child(
                             div()
                                 .id("win-max")
-                                .w(px(38.0))
+                                .w(px(40.0))
                                 .h_full()
                                 .flex()
                                 .items_center()
@@ -228,7 +228,7 @@ impl RenderOnce for Titlebar {
                         .child(
                             div()
                                 .id("win-close")
-                                .w(px(38.0))
+                                .w(px(40.0))
                                 .h_full()
                                 .flex()
                                 .items_center()

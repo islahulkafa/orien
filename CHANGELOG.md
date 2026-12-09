@@ -4,7 +4,10 @@ All notable changes to Orien are documented in this file.
 
 ## [Unreleased]
 
+## [0.0.3-beta] - 2026-12-09
+
 ### Added
+- Studio Reference Hardware UI/UX Redesign: warm-neutral graphite dark and light theme palettes with WCAG contrast verification, `Segoe UI` and `Cascadia Mono` tabular telemetry typography, quiet recessed `SegmentedTray` / `SegmentButton` controls, semantic `ButtonVariant` hierarchy, `240px` sidebar, grouped 3-cluster Transport Bar, frameless `1:1` Album and Artist grids with circular avatar clipping, `860px` max-width Settings layout, and cohesive `12px`/`8px` overlay and modal radii.
 - Shortcuts Cheat-Sheet, Folder Browser Upgrades & Docs Sync: grouped two-column Keyboard Shortcuts modal (`?` / `Ctrl+/` / `F1`, Sidebar footer `?` button, and **View App Shortcuts** in **Settings -> Hotkeys**) showing local shortcuts and live Windows global hotkeys; clickable Folder Browser breadcrumbs, recursive **Play All** / **Play Next** / **Enqueue**, inline subfolder Play / Queue buttons, and `Ctrl+F` Quick Filter support; and full documentation sync across `README.md` and `docs/`.
 - Audiophile Resampler Profiles & DAC Diagnostics: selectable `Fast` (`Blackman / 512`), `Balanced` (`BlackmanHarris2 / 1024`), and `Reference` (`BlackmanHarris2 / 4096`) `rubato` FFT-Sinc resampler profiles saved per audio device, smart integer-clock-family WASAPI Exclusive rate negotiation (avoiding Shared mixer fallback on sample rate mismatches), asynchronous DAC Exclusive capability probing under Output Devices in **Settings -> Audio**, and live filter/negotiation telemetry in **Signal Path**.
 - Lyrics Power-Up: per-track SQLite timing offset (`-100ms` / `+100ms` or `Shift` + click `±500ms`, plus LRC `[offset:]` tag parsing), interactive LRCLIB search/preview/apply modal (works on demand even with auto-lookup off), one-click sidecar `.lrc` export with offset baking, background-offloaded `.lrc` / `.txt` import, and subtle adaptive-tinted Now Playing lyrics footer controls.
@@ -16,6 +19,7 @@ All notable changes to Orien are documented in this file.
 - Background GitHub Releases update checker with SemVer + prerelease channel support (`Include Beta Pre-releases` toggle), Titlebar update pill, scrollable release notes modal with direct `.exe`/`.zip` download links, and an **Updates** card in **Settings -> Desktop**.
 
 ### Fixed & Improved
+- Stability & UI Polish: resolved GPUI Win32 re-entrant `RefCell` borrows on fullscreen, mini-player, and tray transitions via `window.spawn` / `cx.spawn`, auto-dismissed `playlist_status_notice` after 4 seconds, switched the Folder Browser Up control to icon-only `ChevronUp`, hid the empty Folder Tracks table on the root folder view, and eliminated DirectWrite font-selection warnings.
 - Centered and mirrored the Now Playing spectrum visualizer (`64` symmetric bars radiating outward) with perceptual pink-noise tilt compensation (`+2.8 dB/octave`) and smoother temporal ballistics (`55 ms` attack / `220 ms` decay) to eliminate right-side drop-off and flickering.
 - Updated `TextInput` caret color to `theme.text_primary` (white in Dark Theme) instead of the accent color.
 - Stopped `TextInput` keystroke bubbling so typing `Space` or pressing arrow keys inside Quick Filter, EQ, or Settings inputs no longer triggers playback or audio seeking, while preserving global `Escape` and `Ctrl` shortcuts.

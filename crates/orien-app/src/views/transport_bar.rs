@@ -5,7 +5,7 @@ use gpui::{
 };
 use orien_core::{PlaybackState, RepeatMode};
 use orien_library::ArtSize;
-use orien_ui::{Icon, IconButton, Slider, Theme, WaveformBar, format_duration_ms};
+use orien_ui::{FONT_MONO, Icon, IconButton, Slider, Theme, WaveformBar, format_duration_ms};
 
 pub fn render_transport_bar(
     state: &AppState,
@@ -69,10 +69,12 @@ pub fn render_transport_bar(
         _ => Icon::Repeat,
     };
 
+    let separator = || div().w(px(1.0)).h(px(16.0)).bg(theme.border_subtle);
+
     div()
         .h(px(80.0))
         .w_full()
-        .bg(theme.surface_elevated)
+        .bg(theme.surface_sidebar)
         .border_t_1()
         .border_color(theme.border_subtle)
         .px(px(16.0))
@@ -85,6 +87,7 @@ pub fn render_transport_bar(
             div()
                 .w(px(260.0))
                 .p(px(4.0))
+                .rounded(px(8.0))
                 .flex()
                 .items_center()
                 .gap(px(12.0))
@@ -93,8 +96,8 @@ pub fn render_transport_bar(
                     div()
                         .w(px(48.0))
                         .h(px(48.0))
-                        .rounded(px(5.0))
-                        .bg(theme.surface_sidebar)
+                        .rounded(px(6.0))
+                        .bg(theme.surface_recessed)
                         .border_1()
                         .border_color(theme.border_subtle)
                         .overflow_hidden()
@@ -148,10 +151,10 @@ pub fn render_transport_bar(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(px(8.0))
                         .child(
                             IconButton::new("btn-shuffle", Icon::Shuffle)
-                                .size(26.0)
+                                .size(28.0)
                                 .icon_size(14.0)
                                 .active(state.queue.shuffle())
                                 .on_click(move |_, _, cx| {
@@ -169,21 +172,21 @@ pub fn render_transport_bar(
                         .child(
                             div()
                                 .id("btn-play-pause")
-                                .w(px(32.0))
-                                .h(px(32.0))
-                                .rounded(px(16.0))
-                                .bg(theme.accent_primary)
+                                .w(px(36.0))
+                                .h(px(36.0))
+                                .rounded(px(18.0))
+                                .bg(theme.action_primary_bg)
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(theme.accent_primary.opacity(0.88)))
+                                .hover(|s| s.bg(theme.action_primary_bg.opacity(0.88)))
                                 .on_click(move |_, _, cx| {
                                     e_play.update(cx, |s, cx| s.toggle_play_pause(cx));
                                 })
                                 .child(
                                     if is_playing { Icon::Pause } else { Icon::Play }
-                                        .svg(15.0, theme.accent_fg),
+                                        .svg(15.0, theme.action_primary_fg),
                                 ),
                         )
                         .child(
@@ -196,7 +199,7 @@ pub fn render_transport_bar(
                         )
                         .child(
                             IconButton::new("btn-repeat", repeat_icon)
-                                .size(26.0)
+                                .size(28.0)
                                 .icon_size(14.0)
                                 .active(state.queue.repeat() != RepeatMode::Off)
                                 .on_click(move |_, _, cx| {
@@ -209,12 +212,13 @@ pub fn render_transport_bar(
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(px(8.0))
                         .child(
                             div()
-                                .w(px(40.0))
+                                .w(px(44.0))
                                 .text_right()
-                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
                                 .text_color(theme.text_muted)
                                 .child(elapsed_str),
                         )
@@ -235,14 +239,15 @@ pub fn render_transport_bar(
                         )
                         .child(
                             div()
-                                .w(px(40.0))
-                                .text_xs()
+                                .w(px(44.0))
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
                                 .text_color(theme.text_muted)
                                 .child(total_str),
                         ),
                 ),
         )
-        // Right: Signal Path, A-B Loop, EQ, Sleep Timer, Volume, Queue Toggle, Mini Player, Fullscreen Toggle
+        // Right: Signal Path, A-B Loop | EQ, Sleep | Mute, Volume | Queue, Mini, Fullscreen
         .child(
             div()
                 .min_w(px(380.0))
@@ -255,11 +260,11 @@ pub fn render_transport_bar(
                         .id("signal-path-trigger")
                         .px(px(8.0))
                         .h(px(28.0))
-                        .rounded(px(6.0))
+                        .rounded(px(8.0))
                         .bg(if state.show_signal_popover {
                             theme.surface_active
                         } else {
-                            theme.surface_sidebar
+                            theme.surface_recessed
                         })
                         .border_1()
                         .border_color(if state.show_signal_popover {
@@ -269,6 +274,7 @@ pub fn render_transport_bar(
                         })
                         .flex()
                         .items_center()
+                        .gap(px(6.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.surface_hover))
                         .on_click(move |_, _, cx| {
@@ -283,8 +289,13 @@ pub fn render_transport_bar(
                         })
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(theme.text_secondary)
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(if state.active_track.is_some() {
+                                    theme.text_primary
+                                } else {
+                                    theme.text_muted
+                                })
                                 .child(format_badge),
                         ),
                 )
@@ -293,11 +304,11 @@ pub fn render_transport_bar(
                         .id("btn-ab-loop")
                         .px(px(8.0))
                         .h(px(28.0))
-                        .rounded(px(6.0))
+                        .rounded(px(8.0))
                         .bg(if state.ab_loop.is_some() {
                             theme.surface_active
                         } else {
-                            theme.surface_sidebar
+                            theme.surface_recessed
                         })
                         .border_1()
                         .border_color(if state.ab_loop.is_some() {
@@ -323,7 +334,8 @@ pub fn render_transport_bar(
                         ))
                         .child(
                             div()
-                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(if state.ab_loop.is_some() {
                                     theme.text_primary
@@ -337,9 +349,10 @@ pub fn render_transport_bar(
                                 }),
                         ),
                 )
+                .child(separator())
                 .child(
                     IconButton::new("btn-eq-toggle", Icon::Equalizer)
-                        .size(26.0)
+                        .size(28.0)
                         .icon_size(14.0)
                         .active(
                             state.show_eq_popover
@@ -356,9 +369,9 @@ pub fn render_transport_bar(
                     let sleep_active = state.show_sleep_popover || sleep_lbl.is_some();
                     div()
                         .id("btn-sleep-timer")
-                        .px(px(8.0))
+                        .px(px(6.0))
                         .h(px(28.0))
-                        .rounded(px(6.0))
+                        .rounded(px(8.0))
                         .bg(if sleep_active {
                             theme.surface_active
                         } else {
@@ -383,13 +396,15 @@ pub fn render_transport_bar(
                         .when_some(sleep_lbl, |el, lbl| {
                             el.child(
                                 div()
-                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(11.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(theme.text_primary)
                                     .child(lbl),
                             )
                         })
                 })
+                .child(separator())
                 .child(
                     IconButton::new(
                         "btn-mute",
@@ -399,7 +414,7 @@ pub fn render_transport_bar(
                             Icon::Volume
                         },
                     )
-                    .size(26.0)
+                    .size(28.0)
                     .icon_size(14.0)
                     .on_click(move |_, _, cx| {
                         e_mute.update(cx, |s, cx| s.toggle_mute(cx));
@@ -419,9 +434,10 @@ pub fn render_transport_bar(
                         e_vol.update(cx, |s, cx| s.set_volume(v, cx));
                     }),
                 )
+                .child(separator())
                 .child(
                     IconButton::new("btn-queue-toggle", Icon::Queue)
-                        .size(26.0)
+                        .size(28.0)
                         .icon_size(15.0)
                         .active(state.show_queue && !state.is_fullscreen)
                         .on_click(move |_, _, cx| {
@@ -430,7 +446,7 @@ pub fn render_transport_bar(
                 )
                 .child(
                     IconButton::new("btn-mini-player", Icon::MiniPlayer)
-                        .size(26.0)
+                        .size(28.0)
                         .icon_size(14.0)
                         .active(state.mini_player_active)
                         .on_click(move |_, win, cx| {
@@ -446,7 +462,7 @@ pub fn render_transport_bar(
                             Icon::Fullscreen
                         },
                     )
-                    .size(26.0)
+                    .size(28.0)
                     .icon_size(15.0)
                     .active(state.is_fullscreen)
                     .on_click(move |_, win, cx| {

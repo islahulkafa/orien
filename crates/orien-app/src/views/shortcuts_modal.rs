@@ -4,7 +4,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px,
 };
 use orien_core::HotkeyAction;
-use orien_ui::{Button, Icon, Theme};
+use orien_ui::{Button, FONT_MONO, Icon, Theme};
 
 pub fn render_shortcuts_modal(
     state: &AppState,
@@ -21,9 +21,10 @@ pub fn render_shortcuts_modal(
             .px(px(7.0))
             .py(px(2.0))
             .rounded(px(4.0))
-            .bg(theme.surface_base)
+            .bg(theme.surface_recessed)
             .border_1()
-            .border_color(theme.border_strong)
+            .border_color(theme.border_subtle)
+            .font_family(FONT_MONO)
             .text_size(px(11.0))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(theme.text_primary)
@@ -49,8 +50,8 @@ pub fn render_shortcuts_modal(
     let group_card = |title: &'static str, items: Vec<(&'static str, &'static str)>| {
         div()
             .p(px(12.0))
-            .rounded(px(8.0))
-            .bg(theme.surface_base)
+            .rounded(px(10.0))
+            .bg(theme.surface_recessed)
             .border_1()
             .border_color(theme.border_subtle)
             .flex()

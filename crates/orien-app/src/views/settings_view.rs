@@ -8,7 +8,9 @@ use orien_core::{
     ResamplerProfile, ThemeMode, VisualizerStyle,
 };
 use orien_library::ScanPhase;
-use orien_ui::{Button, Icon, Slider, Theme, ToggleSwitch};
+use orien_ui::{
+    Button, FONT_MONO, Icon, SegmentButton, SegmentedTray, Slider, Theme, ToggleSwitch,
+};
 
 pub fn render_settings_view(
     state: &AppState,
@@ -53,8 +55,8 @@ pub fn render_settings_view(
                 .id(("settings-root", idx))
                 .px(px(12.0))
                 .py(px(8.0))
-                .rounded(px(5.0))
-                .bg(theme.surface_base)
+                .rounded(px(8.0))
+                .bg(theme.surface_recessed)
                 .border_1()
                 .border_color(theme.border_subtle)
                 .flex()
@@ -70,7 +72,8 @@ pub fn render_settings_view(
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
                                 .text_color(theme.text_primary)
                                 .truncate()
                                 .child(path_str),
@@ -83,17 +86,20 @@ pub fn render_settings_view(
                                     .rounded(px(4.0))
                                     .bg(theme.surface_elevated)
                                     .border_1()
-                                    .border_color(theme.border_subtle)
+                                    .border_color(theme.status_warning.opacity(0.4))
+                                    .font_family(FONT_MONO)
                                     .text_size(px(10.0))
-                                    .text_color(theme.text_muted)
+                                    .text_color(theme.status_warning)
                                     .child("Offline"),
                             )
                         }),
                 )
                 .child(
-                    Button::new(("rm-root", idx), "Remove").on_click(move |_, _, cx| {
-                        e_rm.update(cx, |s, cx| s.remove_music_folder(&path_buf, cx));
-                    }),
+                    Button::new(("rm-root", idx), "Remove")
+                        .compact(true)
+                        .on_click(move |_, _, cx| {
+                            e_rm.update(cx, |s, cx| s.remove_music_folder(&path_buf, cx));
+                        }),
                 ),
         );
     }
@@ -106,11 +112,9 @@ pub fn render_settings_view(
     let output_mode = state.config.output_mode;
     let out_mode_btn = |id: &'static str, label: &'static str, target: OutputMode| {
         let e = entity.clone();
-        Button::new(id, label)
-            .primary(output_mode == target)
-            .on_click(move |_, _, cx| {
-                e.update(cx, |s, cx| s.set_output_mode(target, cx));
-            })
+        SegmentButton::new(id, label, output_mode == target).on_click(move |_, _, cx| {
+            e.update(cx, |s, cx| s.set_output_mode(target, cx));
+        })
     };
 
     let xfade = &state.config.crossfade;
@@ -144,21 +148,17 @@ pub fn render_settings_view(
 
     let rg_btn = |id: &'static str, label: &'static str, target: ReplayGainMode| {
         let e = entity.clone();
-        Button::new(id, label)
-            .primary(rg_mode == target)
-            .on_click(move |_, _, cx| {
-                e.update(cx, |s, cx| s.set_replay_gain_mode(target, cx));
-            })
+        SegmentButton::new(id, label, rg_mode == target).on_click(move |_, _, cx| {
+            e.update(cx, |s, cx| s.set_replay_gain_mode(target, cx));
+        })
     };
 
     let theme_mode = state.config.theme_mode;
     let theme_btn = |id: &'static str, label: &'static str, target: ThemeMode| {
         let e = entity.clone();
-        Button::new(id, label)
-            .primary(theme_mode == target)
-            .on_click(move |_, win, cx| {
-                e.update(cx, |s, cx| s.set_theme_mode(target, win, cx));
-            })
+        SegmentButton::new(id, label, theme_mode == target).on_click(move |_, win, cx| {
+            e.update(cx, |s, cx| s.set_theme_mode(target, win, cx));
+        })
     };
 
     let mut device_rows = Vec::new();
@@ -181,9 +181,9 @@ pub fn render_settings_view(
         device_rows.push(
             div()
                 .id(("settings-dev", idx))
-                .px(px(10.0))
-                .py(px(6.0))
-                .rounded(px(4.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -256,18 +256,18 @@ pub fn render_settings_view(
 
     let section = |title: &'static str| {
         div()
-            .p(px(16.0))
-            .rounded(px(6.0))
+            .p(px(20.0))
+            .rounded(px(12.0))
             .bg(theme.surface_elevated)
             .border_1()
             .border_color(theme.border_subtle)
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(16.0))
             .child(
                 div()
                     .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text_primary)
                     .child(title),
             )
@@ -275,49 +275,22 @@ pub fn render_settings_view(
 
     let active_tab = state.settings_tab;
     let tab_bar = div()
+        .pb(px(4.0))
         .flex()
         .items_center()
-        .gap(px(6.0))
-        .pb(px(4.0))
-        .border_b_1()
-        .border_color(theme.border_subtle)
-        .children(SettingsTab::ALL.into_iter().enumerate().map(|(idx, tab)| {
-            let is_active = active_tab == tab;
-            let e_tab = entity.clone();
-            div()
-                .id(("settings-tab", idx))
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .text_xs()
-                .font_weight(if is_active {
-                    gpui::FontWeight::SEMIBOLD
-                } else {
-                    gpui::FontWeight::MEDIUM
-                })
-                .cursor_pointer()
-                .bg(if is_active {
-                    theme.surface_active
-                } else {
-                    gpui::transparent_black()
-                })
-                .text_color(if is_active {
-                    theme.text_primary
-                } else {
-                    theme.text_secondary
-                })
-                .hover(|s| {
-                    s.bg(if is_active {
-                        theme.surface_active
-                    } else {
-                        theme.surface_hover
-                    })
-                })
-                .on_click(move |_, _, cx| {
-                    e_tab.update(cx, |s, cx| s.set_settings_tab(tab, cx));
-                })
-                .child(tab.label())
-        }));
+        .child(
+            SegmentedTray::new().children(SettingsTab::ALL.into_iter().enumerate().map(
+                |(idx, tab)| {
+                    let is_active = active_tab == tab;
+                    let e_tab = entity.clone();
+                    SegmentButton::new(("settings-tab", idx), tab.label(), is_active).on_click(
+                        move |_, _, cx| {
+                            e_tab.update(cx, |s, cx| s.set_settings_tab(tab, cx));
+                        },
+                    )
+                },
+            )),
+        );
 
     div()
         .id("settings-scroll")
@@ -325,17 +298,18 @@ pub fn render_settings_view(
         .h_full()
         .bg(theme.surface_base)
         .overflow_y_scroll()
-        .p(px(28.0))
+        .p(px(24.0))
         .child(
             div()
                 .w_full()
+                .max_w(px(860.0))
                 .flex()
                 .flex_col()
-                .gap(px(16.0))
+                .gap(px(20.0))
                 .child(
                     div()
-                        .text_xl()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(20.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.text_primary)
                         .child("Settings"),
                 )
@@ -491,9 +465,7 @@ pub fn render_settings_view(
                                         .child("ReplayGain Mode"),
                                 )
                                 .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(6.0))
+                                    SegmentedTray::new()
                                         .child(rg_btn("rg-off", "Off", ReplayGainMode::Off))
                                         .child(rg_btn("rg-track", "Track", ReplayGainMode::Track))
                                         .child(rg_btn("rg-album", "Album", ReplayGainMode::Album)),
@@ -601,9 +573,7 @@ pub fn render_settings_view(
                                         ),
                                 )
                                 .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(6.0))
+                                    SegmentedTray::new()
                                         .child(out_mode_btn("out-shared", "Shared", OutputMode::Shared))
                                         .child(out_mode_btn(
                                             "out-exclusive",
@@ -637,17 +607,19 @@ pub fn render_settings_view(
                                         ),
                                 )
                                 .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(6.0))
-                                        .children(DitherMode::ALL.into_iter().enumerate().map(|(idx, mode)| {
+                                    SegmentedTray::new().children(
+                                        DitherMode::ALL.into_iter().enumerate().map(|(idx, mode)| {
                                             let e = entity.clone();
-                                            Button::new(("dither-mode", idx), mode.label())
-                                                .primary(state.config.dither_mode == mode)
-                                                .on_click(move |_, _, cx| {
-                                                    e.update(cx, |s, cx| s.set_dither_mode(mode, cx));
-                                                })
-                                        })),
+                                            SegmentButton::new(
+                                                ("dither-mode", idx),
+                                                mode.label(),
+                                                state.config.dither_mode == mode,
+                                            )
+                                            .on_click(move |_, _, cx| {
+                                                e.update(cx, |s, cx| s.set_dither_mode(mode, cx));
+                                            })
+                                        }),
+                                    ),
                                 ),
                         )
                         .child(
@@ -675,17 +647,23 @@ pub fn render_settings_view(
                                         ),
                                 )
                                 .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(6.0))
-                                        .children(BufferProfile::ALL.into_iter().enumerate().map(|(idx, profile)| {
-                                            let e = entity.clone();
-                                            Button::new(("buffer-profile", idx), profile.label())
-                                                .primary(state.config.buffer_profile == profile)
+                                    SegmentedTray::new().children(
+                                        BufferProfile::ALL.into_iter().enumerate().map(
+                                            |(idx, profile)| {
+                                                let e = entity.clone();
+                                                SegmentButton::new(
+                                                    ("buffer-profile", idx),
+                                                    profile.label(),
+                                                    state.config.buffer_profile == profile,
+                                                )
                                                 .on_click(move |_, _, cx| {
-                                                    e.update(cx, |s, cx| s.set_buffer_profile(profile, cx));
+                                                    e.update(cx, |s, cx| {
+                                                        s.set_buffer_profile(profile, cx)
+                                                    });
                                                 })
-                                        })),
+                                            },
+                                        ),
+                                    ),
                                 ),
                         )
                         .child(
@@ -713,21 +691,23 @@ pub fn render_settings_view(
                                         ),
                                 )
                                 .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(6.0))
-                                        .children(ResamplerProfile::ALL.into_iter().enumerate().map(
+                                    SegmentedTray::new().children(
+                                        ResamplerProfile::ALL.into_iter().enumerate().map(
                                             |(idx, profile)| {
                                                 let e = entity.clone();
-                                                Button::new(("resampler-profile", idx), profile.label())
-                                                    .primary(state.config.resampler_profile == profile)
-                                                    .on_click(move |_, _, cx| {
-                                                        e.update(cx, |s, cx| {
-                                                            s.set_resampler_profile(profile, cx)
-                                                        });
-                                                    })
+                                                SegmentButton::new(
+                                                    ("resampler-profile", idx),
+                                                    profile.label(),
+                                                    state.config.resampler_profile == profile,
+                                                )
+                                                .on_click(move |_, _, cx| {
+                                                    e.update(cx, |s, cx| {
+                                                        s.set_resampler_profile(profile, cx)
+                                                    });
+                                                })
                                             },
-                                        )),
+                                        ),
+                                    ),
                                 ),
                         )
                         .child(
@@ -978,15 +958,27 @@ pub fn render_settings_view(
                                             .flex()
                                             .items_center()
                                             .gap(px(6.0))
-                                            .children(Bs2bPreset::ALL.into_iter().enumerate().map(|(idx, preset)| {
-                                                let e = entity.clone();
-                                                let active = dsp.bs2b.enabled && dsp.bs2b.preset == preset;
-                                                Button::new(("settings-bs2b-preset", idx), preset.label())
-                                                    .primary(active)
-                                                    .on_click(move |_, _, cx| {
-                                                        e.update(cx, |s, cx| s.set_bs2b_preset(preset, cx));
-                                                    })
-                                            }))
+                                            .child(
+                                                SegmentedTray::new().children(
+                                                    Bs2bPreset::ALL.into_iter().enumerate().map(
+                                                        |(idx, preset)| {
+                                                            let e = entity.clone();
+                                                            let active = dsp.bs2b.enabled
+                                                                && dsp.bs2b.preset == preset;
+                                                            SegmentButton::new(
+                                                                ("settings-bs2b-preset", idx),
+                                                                preset.label(),
+                                                                active,
+                                                            )
+                                                            .on_click(move |_, _, cx| {
+                                                                e.update(cx, |s, cx| {
+                                                                    s.set_bs2b_preset(preset, cx)
+                                                                });
+                                                            })
+                                                        },
+                                                    ),
+                                                ),
+                                            )
                                             .child(
                                                 ToggleSwitch::new("settings-bs2b-en", dsp.bs2b.enabled)
                                                     .on_toggle(move |_, _, cx| {
@@ -2027,9 +2019,7 @@ pub fn render_settings_view(
                                         .child("Theme"),
                                 )
                                 .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(6.0))
+                                    SegmentedTray::new()
                                         .child(theme_btn("theme-sys", "System", ThemeMode::System))
                                         .child(theme_btn("theme-dark", "Dark", ThemeMode::Dark))
                                         .child(theme_btn("theme-light", "Light", ThemeMode::Light)),
@@ -2100,21 +2090,23 @@ pub fn render_settings_view(
                                         .child("Visualizer Style"),
                                 )
                                 .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(6.0))
-                                        .children(VisualizerStyle::ALL.into_iter().enumerate().map(
+                                    SegmentedTray::new().children(
+                                        VisualizerStyle::ALL.into_iter().enumerate().map(
                                             |(idx, style)| {
                                                 let e = entity.clone();
-                                                Button::new(("vis-style", idx), style.label())
-                                                    .primary(state.config.visualizer_style == style)
-                                                    .on_click(move |_, _, cx| {
-                                                        e.update(cx, |s, cx| {
-                                                            s.set_visualizer_style(style, cx)
-                                                        });
-                                                    })
+                                                SegmentButton::new(
+                                                    ("vis-style", idx),
+                                                    style.label(),
+                                                    state.config.visualizer_style == style,
+                                                )
+                                                .on_click(move |_, _, cx| {
+                                                    e.update(cx, |s, cx| {
+                                                        s.set_visualizer_style(style, cx)
+                                                    });
+                                                })
                                             },
-                                        )),
+                                        ),
+                                    ),
                                 ),
                         )
                         .child({

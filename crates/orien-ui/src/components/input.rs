@@ -181,7 +181,7 @@ impl Render for TextInput {
         let theme = Theme::get(cx);
         let focused = self.focus_handle.is_focused(window);
         let border = if focused {
-            theme.accent_primary
+            theme.border_strong
         } else {
             theme.border_subtle
         };
@@ -210,8 +210,8 @@ impl Render for TextInput {
             .w_full()
             .h(px(32.0))
             .px(px(12.0))
-            .rounded(px(6.0))
-            .bg(theme.surface_base)
+            .rounded(px(8.0))
+            .bg(theme.surface_recessed)
             .border_1()
             .border_color(border)
             .flex()

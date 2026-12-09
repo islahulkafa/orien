@@ -4,7 +4,7 @@ use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
-use orien_ui::{Button, Icon, IconButton, Theme};
+use orien_ui::{Button, FONT_MONO, Icon, IconButton, Theme};
 use std::path::{Path, PathBuf};
 
 fn folder_display_name(path: &Path) -> String {
@@ -85,7 +85,7 @@ pub fn render_folder_view(
             div()
                 .id(("folder-entry", idx))
                 .w_full()
-                .h(px(38.0))
+                .h(px(40.0))
                 .px(px(24.0))
                 .border_b_1()
                 .border_color(theme.border_subtle.opacity(0.45))
@@ -120,7 +120,13 @@ pub fn render_folder_view(
                         .items_center()
                         .gap(px(8.0))
                         .flex_shrink_0()
-                        .child(div().text_xs().text_color(theme.text_muted).child(count))
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child(count),
+                        )
                         .when(entry.track_count > 0, |row| {
                             row.child(
                                 IconButton::new(("folder-row-play", idx), Icon::Play)
@@ -167,12 +173,12 @@ pub fn render_folder_view(
         .child(
             div()
                 .px(px(24.0))
-                .py(px(14.0))
+                .py(px(16.0))
                 .border_b_1()
                 .border_color(theme.border_subtle)
                 .flex()
                 .flex_col()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .flex()
@@ -203,11 +209,11 @@ pub fn render_folder_view(
                                         .id("folder-crumb-root")
                                         .px(px(8.0))
                                         .py(px(4.0))
-                                        .rounded(px(4.0))
+                                        .rounded(px(8.0))
                                         .cursor_pointer()
                                         .hover(|s| s.bg(theme.surface_hover))
                                         .text_sm()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(if has_current {
                                             theme.text_secondary
                                         } else {
@@ -238,12 +244,12 @@ pub fn render_folder_view(
                                                     .id(("folder-crumb", idx))
                                                     .px(px(8.0))
                                                     .py(px(4.0))
-                                                    .rounded(px(4.0))
+                                                    .rounded(px(8.0))
                                                     .cursor_pointer()
                                                     .hover(|s| s.bg(theme.surface_hover))
                                                     .text_sm()
                                                     .font_weight(if is_last {
-                                                        gpui::FontWeight::SEMIBOLD
+                                                        gpui::FontWeight::MEDIUM
                                                     } else {
                                                         gpui::FontWeight::NORMAL
                                                     })
@@ -273,11 +279,12 @@ pub fn render_folder_view(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(px(8.0))
                                     .flex_shrink_0()
                                     .child(
                                         Button::new("play-folder-btn", "Play All")
                                             .primary(true)
+                                            .compact(true)
                                             .on_click(move |_, _, cx| {
                                                 e_play.update(cx, |s, cx| {
                                                     s.perform_folder_action(
@@ -288,28 +295,32 @@ pub fn render_folder_view(
                                                 });
                                             }),
                                     )
-                                    .child(Button::new("folder-play-next", "Play Next").on_click(
-                                        move |_, _, cx| {
-                                            e_next.update(cx, |s, cx| {
-                                                s.perform_folder_action(
-                                                    p2.clone(),
-                                                    FolderQueueAction::PlayNext,
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                    ))
-                                    .child(Button::new("folder-enqueue", "Enqueue").on_click(
-                                        move |_, _, cx| {
-                                            e_enqueue.update(cx, |s, cx| {
-                                                s.perform_folder_action(
-                                                    p3.clone(),
-                                                    FolderQueueAction::Enqueue,
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                    )),
+                                    .child(
+                                        Button::new("folder-play-next", "Play Next")
+                                            .compact(true)
+                                            .on_click(move |_, _, cx| {
+                                                e_next.update(cx, |s, cx| {
+                                                    s.perform_folder_action(
+                                                        p2.clone(),
+                                                        FolderQueueAction::PlayNext,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("folder-enqueue", "Enqueue")
+                                            .compact(true)
+                                            .on_click(move |_, _, cx| {
+                                                e_enqueue.update(cx, |s, cx| {
+                                                    s.perform_folder_action(
+                                                        p3.clone(),
+                                                        FolderQueueAction::Enqueue,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    ),
                             )
                         }),
                 )
@@ -325,13 +336,15 @@ pub fn render_folder_view(
         .when(!folder_rows.is_empty(), |el| {
             el.child(div().w_full().flex().flex_col().children(folder_rows))
         })
-        .child(track_table::render_track_table(
-            state,
-            entity,
-            &filtered_tracks,
-            "Folder Tracks",
-            cx,
-        ))
+        .when(!filtered_tracks.is_empty() || has_current, |el| {
+            el.child(track_table::render_track_table(
+                state,
+                entity,
+                &filtered_tracks,
+                "Folder Tracks",
+                cx,
+            ))
+        })
 }
 
 trait WhenExt: Sized {

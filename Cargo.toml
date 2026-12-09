@@ -12,7 +12,7 @@ members = [
 [workspace.package]
 edition = "2024"
 rust-version = "1.90"
-version = "0.0.2-beta"
+version = "0.0.3-beta"
 authors = ["Islahul Kafa"]
 license = "MIT"
 

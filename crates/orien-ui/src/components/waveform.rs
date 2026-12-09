@@ -1,4 +1,4 @@
-use crate::{Theme, format_duration_ms};
+use crate::{FONT_MONO, Theme, format_duration_ms};
 use gpui::{
     App, Bounds, Corners, Element, ElementId, GlobalElementId, Hitbox, InspectorElementId,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Style, TextRun, Window,
@@ -182,10 +182,11 @@ impl Element for WaveformBar {
                     let hover_ms = (ratio * self.duration_ms as f32) as u64;
                     let label = format_duration_ms(hover_ms);
                     let font_size = px(11.0);
-                    let text_style = window.text_style();
+                    let mut font = window.text_style().font();
+                    font.family = FONT_MONO.into();
                     let run = TextRun {
                         len: label.len(),
-                        font: text_style.font(),
+                        font,
                         color: theme.text_primary,
                         background_color: None,
                         underline: None,

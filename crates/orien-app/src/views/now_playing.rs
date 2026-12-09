@@ -10,7 +10,8 @@ use orien_core::{
 };
 use orien_library::{ArtSize, strip_inline_lrc_timestamps};
 use orien_ui::{
-    AudioMeterPanel, Icon, IconButton, Slider, SpectrumBar, Theme, WaveformBar, format_duration_ms,
+    AudioMeterPanel, FONT_MONO, Icon, IconButton, Slider, SpectrumBar, Theme, WaveformBar,
+    format_duration_ms,
 };
 use std::time::Duration;
 
@@ -568,7 +569,13 @@ pub fn render_now_playing(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(div().text_xs().text_color(theme.text_muted).child(badge))
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child(badge),
+                        )
                         .child({
                             let e_vis_style = entity.clone();
                             let e_np_meters = entity.clone();

@@ -6,7 +6,7 @@ use gpui::{
 };
 use orien_core::{PlaybackState, PlaylistId, Track, TrackId};
 use orien_library::TrackSort;
-use orien_ui::{Button, Icon, IconButton, Theme, format_duration_ms};
+use orien_ui::{Button, FONT_MONO, Icon, IconButton, Theme, format_duration_ms};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -105,17 +105,21 @@ pub(crate) fn render_selection_action_bar(
                 .child(
                     div()
                         .px(px(8.0))
-                        .py(px(3.0))
+                        .py(px(4.0))
                         .rounded(px(4.0))
-                        .bg(theme.accent_muted)
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .bg(theme.surface_recessed)
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.text_primary)
                         .child(format!("{count} selected")),
                 )
                 .child(
                     Button::new("sel-play-btn", "Play")
                         .primary(true)
+                        .compact(true)
                         .icon(Icon::Play)
                         .on_click(move |_, _, cx| {
                             e_play.update(cx, |s, cx| s.play_selected_tracks(&tracks_play, cx));
@@ -123,6 +127,7 @@ pub(crate) fn render_selection_action_bar(
                 )
                 .child(
                     Button::new("sel-next-btn", "Play Next")
+                        .compact(true)
                         .icon(Icon::Next)
                         .on_click(move |_, _, cx| {
                             e_next.update(cx, |s, cx| s.play_next_tracks(&ids_next, cx));
@@ -130,6 +135,7 @@ pub(crate) fn render_selection_action_bar(
                 )
                 .child(
                     Button::new("sel-queue-btn", "Queue")
+                        .compact(true)
                         .icon(Icon::Queue)
                         .on_click(move |_, _, cx| {
                             e_q.update(cx, |s, cx| s.enqueue_tracks(&ids_q, cx));
@@ -137,6 +143,7 @@ pub(crate) fn render_selection_action_bar(
                 )
                 .child(
                     Button::new("sel-pl-btn", "Add to Playlist")
+                        .compact(true)
                         .icon(Icon::Playlist)
                         .on_click(move |_, win, cx| {
                             let s_text = summary.to_string();
@@ -150,6 +157,7 @@ pub(crate) fn render_selection_action_bar(
                         "sel-fav-btn",
                         if all_fav { "Unfavorite" } else { "Favorite" },
                     )
+                    .compact(true)
                     .icon(if all_fav {
                         Icon::HeartFilled
                     } else {
@@ -161,6 +169,7 @@ pub(crate) fn render_selection_action_bar(
                 )
                 .child(
                     Button::new("sel-tags-btn", "Edit Tags")
+                        .compact(true)
                         .icon(Icon::Edit)
                         .on_click(move |_, win, cx| {
                             e_tags.update(cx, |s, cx| {
@@ -170,6 +179,7 @@ pub(crate) fn render_selection_action_bar(
                 )
                 .child(
                     Button::new("sel-loudness-btn", "Loudness")
+                        .compact(true)
                         .icon(Icon::Spectrum)
                         .on_click(move |_, _, cx| {
                             e_loud.update(cx, |s, cx| {
@@ -180,6 +190,7 @@ pub(crate) fn render_selection_action_bar(
                 .when_some(playlist_context, |el, (pid, item_ids)| {
                     el.child(
                         Button::new("sel-pl-rm-btn", "Remove")
+                            .compact(true)
                             .icon(Icon::Trash)
                             .on_click(move |_, _, cx| {
                                 e_rm.update(cx, |s, cx| {
@@ -191,6 +202,7 @@ pub(crate) fn render_selection_action_bar(
         )
         .child(
             Button::new("sel-clear-btn", "Clear")
+                .compact(true)
                 .icon(Icon::Close)
                 .on_click(move |_, _, cx| {
                     e_clear.update(cx, |s, cx| {
@@ -224,7 +236,8 @@ pub(crate) fn render_quick_filter_bar(
         .gap(px(8.0))
         .child(
             div()
-                .text_xs()
+                .font_family(FONT_MONO)
+                .text_size(px(11.0))
                 .text_color(theme.text_muted)
                 .child(count_text),
         )
@@ -367,8 +380,8 @@ pub fn render_track_table(
                 .gap(px(10.0))
                 .child(
                     div()
-                        .text_lg()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(20.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(text_primary)
                         .child(title.into()),
                 )
@@ -390,7 +403,8 @@ pub fn render_track_table(
                         .when(!show_quick_filter_bar, |el| {
                             el.child(
                                 div()
-                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(11.0))
                                     .text_color(text_muted)
                                     .child(format!("{track_count} tracks")),
                             )
@@ -398,6 +412,7 @@ pub fn render_track_table(
                         .when(track_count > 0, |el| {
                             el.child(
                                 Button::new("tracks-shuffle-btn", "Shuffle")
+                                    .compact(true)
                                     .icon(Icon::Shuffle)
                                     .on_click(move |_, _, cx| {
                                         e_shuffle.update(cx, |s, cx| {
@@ -431,7 +446,9 @@ pub fn render_track_table(
                     div()
                         .w(px(32.0))
                         .flex_shrink_0()
-                        .text_xs()
+                        .text_right()
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.0))
                         .text_color(text_muted)
                         .child("#"),
                 )
@@ -467,7 +484,7 @@ pub fn render_track_table(
                         .text_color(text_muted)
                         .child("Format"),
                 )
-                .child(div().w(px(52.0)).flex_shrink_0().child(header_sort(
+                .child(div().w(px(56.0)).flex_shrink_0().child(header_sort(
                     "Time",
                     TrackSort::DurationAsc,
                     TrackSort::DurationDesc,
@@ -475,7 +492,7 @@ pub fn render_track_table(
                     false,
                     true,
                 )))
-                .child(div().w(px(26.0)).flex_shrink_0()),
+                .child(div().w(px(28.0)).flex_shrink_0()),
         )
         .child(if tracks_arc.is_empty() {
             div()
@@ -556,8 +573,8 @@ pub fn render_track_table(
                             div()
                                 .id(("track-row", idx))
                                 .w_full()
-                                .h(px(36.0))
-                                .px(px(20.0))
+                                .h(px(40.0))
+                                .px(px(24.0))
                                 .flex()
                                 .items_center()
                                 .gap(px(12.0))
@@ -611,7 +628,9 @@ pub fn render_track_table(
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
-                                        .text_xs()
+                                        .justify_end()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.0))
                                         .text_color(if is_playing { accent } else { text_muted })
                                         .child(if is_playing {
                                             render_active_track_indicator(
@@ -659,17 +678,19 @@ pub fn render_track_table(
                                     div()
                                         .w(px(96.0))
                                         .flex_shrink_0()
-                                        .text_xs()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.0))
                                         .text_color(text_muted)
                                         .truncate()
                                         .child(badge_str),
                                 )
                                 .child(
                                     div()
-                                        .w(px(52.0))
+                                        .w(px(56.0))
                                         .flex_shrink_0()
                                         .text_right()
-                                        .text_xs()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.0))
                                         .text_color(text_muted)
                                         .child(dur_str),
                                 )
@@ -682,7 +703,7 @@ pub fn render_track_table(
                                             Icon::Heart
                                         },
                                     )
-                                    .size(26.0)
+                                    .size(28.0)
                                     .icon_size(13.0)
                                     .active(is_fav)
                                     .on_click(

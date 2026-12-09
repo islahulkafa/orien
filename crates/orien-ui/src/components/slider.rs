@@ -1,8 +1,8 @@
 use crate::Theme;
 use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, Hitbox, InspectorElementId, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Style, Window, fill,
-    px, size,
+    App, Bounds, Corners, Element, ElementId, GlobalElementId, Hitbox, InspectorElementId,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Style,
+    Window, px, size,
 };
 use std::rc::Rc;
 
@@ -97,16 +97,30 @@ impl Element for Slider {
             size(bounds.size.width, track_h),
         );
 
-        window.paint_quad(fill(track_bounds, theme.border_strong));
+        window.paint_quad(gpui::quad(
+            track_bounds,
+            Corners::all(px(2.0)),
+            theme.surface_active,
+            px(0.0),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ));
 
         let fill_w = bounds.size.width * self.value;
         if fill_w > px(0.5) {
             let fill_bounds =
                 Bounds::new(Point::new(bounds.origin.x, track_y), size(fill_w, track_h));
-            window.paint_quad(fill(fill_bounds, theme.accent_primary));
+            window.paint_quad(gpui::quad(
+                fill_bounds,
+                Corners::all(px(2.0)),
+                theme.accent_primary,
+                px(0.0),
+                gpui::transparent_black(),
+                gpui::BorderStyle::Solid,
+            ));
         }
 
-        let thumb_r = px(5.0);
+        let thumb_r = px(5.5);
         let thumb_cx = bounds.origin.x + fill_w;
         let thumb_cy = bounds.origin.y + bounds.size.height * 0.5;
         let thumb_bounds = Bounds::new(
@@ -115,10 +129,10 @@ impl Element for Slider {
         );
         window.paint_quad(gpui::quad(
             thumb_bounds,
-            gpui::Corners::all(thumb_r),
+            Corners::all(thumb_r),
             theme.text_primary,
-            px(0.0),
-            gpui::transparent_black(),
+            px(1.0),
+            theme.surface_sidebar,
             gpui::BorderStyle::Solid,
         ));
 

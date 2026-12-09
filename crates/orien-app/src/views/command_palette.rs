@@ -3,7 +3,7 @@ use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
-use orien_ui::{Icon, Theme, format_duration_ms};
+use orien_ui::{FONT_MONO, Icon, Theme, format_duration_ms};
 
 pub fn palette_total_items(state: &AppState) -> usize {
     state.palette_results.tracks.len()
@@ -113,7 +113,7 @@ pub fn render_command_palette(
                     .id(("palette-track", i))
                     .h(px(42.0))
                     .px(px(12.0))
-                    .rounded(px(5.0))
+                    .rounded(px(8.0))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -153,7 +153,13 @@ pub fn render_command_palette(
                                     .child(sub),
                             ),
                     )
-                    .child(div().text_xs().text_color(theme.text_muted).child(dur))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(dur),
+                    )
                     .into_any_element(),
             );
         }

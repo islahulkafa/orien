@@ -7,7 +7,7 @@ use gpui::{
 use orien_core::PlaybackState;
 use orien_library::ArtSize;
 use orien_platform::{apply_window_icon, set_window_topmost};
-use orien_ui::{Icon, IconButton, Theme, format_duration_ms};
+use orien_ui::{FONT_MONO, FONT_SANS, Icon, IconButton, Theme, format_duration_ms};
 use std::rc::Rc;
 
 type ExpandHandler = Rc<dyn Fn()>;
@@ -152,6 +152,7 @@ impl Render for MiniPlayerView {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .size_full()
+            .font_family(FONT_SANS)
             .bg(bg)
             .border_1()
             .border_color(theme.border_strong)
@@ -163,7 +164,7 @@ impl Render for MiniPlayerView {
                 div()
                     .flex_1()
                     .px(px(12.0))
-                    .py(px(10.0))
+                    .py(px(12.0))
                     .flex()
                     .items_center()
                     .gap(px(12.0))
@@ -173,8 +174,8 @@ impl Render for MiniPlayerView {
                             .h(px(76.0))
                             .flex_shrink_0()
                             .window_control_area(WindowControlArea::Drag)
-                            .rounded(px(6.0))
-                            .bg(theme.surface_sidebar)
+                            .rounded(px(8.0))
+                            .bg(theme.surface_recessed)
                             .border_1()
                             .border_color(theme.border_subtle)
                             .overflow_hidden()
@@ -264,12 +265,12 @@ impl Render for MiniPlayerView {
                                                     .w(px(28.0))
                                                     .h(px(28.0))
                                                     .rounded(px(14.0))
-                                                    .bg(theme.accent_primary)
+                                                    .bg(theme.action_primary_bg)
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
                                                     .cursor_pointer()
-                                                    .hover(|st| st.opacity(0.9))
+                                                    .hover(|st| st.opacity(0.88))
                                                     .on_click(move |_, _, cx| {
                                                         e_play.update(cx, |s, cx| {
                                                             s.toggle_play_pause(cx)
@@ -281,7 +282,7 @@ impl Render for MiniPlayerView {
                                                         } else {
                                                             Icon::Play
                                                         }
-                                                        .svg(13.0, gpui::white()),
+                                                        .svg(13.0, theme.action_primary_fg),
                                                     ),
                                             )
                                             .child(
@@ -315,7 +316,8 @@ impl Render for MiniPlayerView {
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(11.0))
                                             .text_color(theme.text_muted)
                                             .child(time_label),
                                     ),

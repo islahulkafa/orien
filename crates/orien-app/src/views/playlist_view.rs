@@ -4,7 +4,7 @@ use gpui::{
     Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
 };
 use orien_core::{PlaybackState, PlaylistId, Track, TrackId};
-use orien_ui::{Button, Icon, IconButton, Theme, format_duration_ms};
+use orien_ui::{Button, FONT_MONO, Icon, IconButton, Theme, format_duration_ms};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -146,32 +146,44 @@ pub fn render_playlist_detail(
                         .min_w_0()
                         .child(
                             div()
-                                .text_lg()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_size(px(20.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(text_primary)
                                 .truncate()
                                 .child(pl_name),
                         )
-                        .child(div().text_xs().text_color(text_muted).child(subtitle)),
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(text_muted)
+                                .child(subtitle),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(Button::new("pl-play-btn", "Play").primary(true).on_click(
-                            move |_, _, cx| {
-                                e_play.update(cx, |s, cx| s.play_playlist(cx));
-                            },
-                        ))
-                        .child(Button::new("pl-shuffle-btn", "Shuffle").on_click(
-                            move |_, _, cx| {
-                                e_shuffle.update(cx, |s, cx| s.shuffle_playlist(cx));
-                            },
-                        ))
+                        .gap(px(8.0))
+                        .child(
+                            Button::new("pl-play-btn", "Play")
+                                .primary(true)
+                                .compact(true)
+                                .on_click(move |_, _, cx| {
+                                    e_play.update(cx, |s, cx| s.play_playlist(cx));
+                                }),
+                        )
+                        .child(
+                            Button::new("pl-shuffle-btn", "Shuffle")
+                                .compact(true)
+                                .on_click(move |_, _, cx| {
+                                    e_shuffle.update(cx, |s, cx| s.shuffle_playlist(cx));
+                                }),
+                        )
                         .when(dup_count > 0, |row| {
                             row.child(
                                 Button::new("pl-dedupe-btn", format!("Deduplicate ({dup_count})"))
+                                    .compact(true)
                                     .on_click(move |_, _, cx| {
                                         e_dedupe.update(cx, |s, cx| {
                                             s.deduplicate_playlist(playlist_id, cx)
@@ -391,7 +403,9 @@ pub fn render_playlist_detail(
                                         .w(px(28.0))
                                         .flex()
                                         .items_center()
-                                        .text_xs()
+                                        .justify_end()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.0))
                                         .text_color(if is_playing { accent } else { text_muted })
                                         .child(if is_playing {
                                             crate::views::track_table::render_active_track_indicator(
@@ -443,9 +457,10 @@ pub fn render_playlist_detail(
                                 )
                                 .child(
                                     div()
-                                        .w(px(48.0))
+                                        .w(px(56.0))
                                         .text_right()
-                                        .text_xs()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.0))
                                         .text_color(text_muted)
                                         .child(dur),
                                 )

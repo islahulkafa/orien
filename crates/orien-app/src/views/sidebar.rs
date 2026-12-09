@@ -5,7 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px, relative,
 };
 use orien_library::ScanPhase;
-use orien_ui::{Icon, IconButton, Theme};
+use orien_ui::{FONT_MONO, Icon, IconButton, Theme};
 
 pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let theme = Theme::get(cx);
@@ -25,10 +25,16 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                 .id(id)
                 .h(px(32.0))
                 .px(px(12.0))
-                .rounded(px(6.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(if active {
+                    border
+                } else {
+                    gpui::transparent_black()
+                })
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(10.0))
                 .cursor_pointer()
                 .bg(if active {
                     active_bg
@@ -43,13 +49,18 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                 .child(
                     div()
                         .text_sm()
+                        .font_weight(if active {
+                            gpui::FontWeight::MEDIUM
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
                         .text_color(if active { text_primary } else { text_secondary })
                         .child(label),
                 )
         };
 
     div()
-        .w(px(232.0))
+        .w(px(240.0))
         .h_full()
         .bg(bg)
         .border_r_1()
@@ -70,10 +81,10 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                         .gap(px(2.0))
                         .child(
                             div()
-                                .px(px(10.0))
+                                .px(px(12.0))
                                 .pb(px(4.0))
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_size(px(11.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(text_muted)
                                 .child("Library"),
                         )
@@ -113,10 +124,10 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                         .gap(px(2.0))
                         .child(
                             div()
-                                .px(px(10.0))
+                                .px(px(12.0))
                                 .pb(px(4.0))
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_size(px(11.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(text_muted)
                                 .child("Collection"),
                         )
@@ -158,7 +169,13 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                                 .id(("nav-pl", pid.0 as usize))
                                 .h(px(32.0))
                                 .px(px(12.0))
-                                .rounded(px(6.0))
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(if active {
+                                    border
+                                } else {
+                                    gpui::transparent_black()
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -193,7 +210,7 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(8.0))
+                                        .gap(px(10.0))
                                         .min_w_0()
                                         .child(Icon::Playlist.svg(
                                             15.0,
@@ -202,6 +219,11 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                                         .child(
                                             div()
                                                 .text_sm()
+                                                .font_weight(if active {
+                                                    gpui::FontWeight::MEDIUM
+                                                } else {
+                                                    gpui::FontWeight::NORMAL
+                                                })
                                                 .text_color(if active {
                                                     text_primary
                                                 } else {
@@ -211,7 +233,13 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                                                 .child(name),
                                         ),
                                 )
-                                .child(div().text_xs().text_color(text_muted).child(count)),
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.0))
+                                        .text_color(text_muted)
+                                        .child(count),
+                                ),
                         );
                     }
                     div()
@@ -226,8 +254,8 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_size(px(11.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(text_muted)
                                         .child("Playlists"),
                                 )
@@ -235,11 +263,11 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(2.0))
+                                        .gap(px(4.0))
                                         .child(
                                             IconButton::new("btn-import-m3u", Icon::Import)
-                                                .size(20.0)
-                                                .icon_size(12.0)
+                                                .size(24.0)
+                                                .icon_size(13.0)
                                                 .on_click(move |_, _, cx| {
                                                     e_imp.update(cx, |s, cx| {
                                                         s.import_m3u_dialog(cx)
@@ -248,8 +276,8 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                                         )
                                         .child(
                                             IconButton::new("btn-new-playlist", Icon::Plus)
-                                                .size(20.0)
-                                                .icon_size(12.0)
+                                                .size(24.0)
+                                                .icon_size(13.0)
                                                 .on_click(move |_, win, cx| {
                                                     e_new.update(cx, |s, cx| {
                                                         s.open_create_playlist_modal(win, cx)
@@ -302,15 +330,14 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                     };
                     el.child(
                         div()
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(6.0))
-                            .bg(theme.surface_base)
+                            .p(px(8.0))
+                            .rounded(px(8.0))
+                            .bg(theme.surface_recessed)
                             .border_1()
                             .border_color(border)
                             .flex()
                             .flex_col()
-                            .gap(px(5.0))
+                            .gap(px(4.0))
                             .child(
                                 div()
                                     .flex()
@@ -364,9 +391,9 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                         .child(
                             div()
                                 .id("sb-shortcuts-btn")
-                                .w(px(30.0))
-                                .h(px(30.0))
-                                .rounded(px(6.0))
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .rounded(px(8.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -377,8 +404,9 @@ pub fn render_sidebar(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                                     gpui::transparent_black()
                                 })
                                 .hover(move |s| s.bg(hover_bg))
+                                .font_family(FONT_MONO)
                                 .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(if state.show_shortcuts_modal {
                                     text_primary
                                 } else {

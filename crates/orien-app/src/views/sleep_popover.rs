@@ -3,7 +3,7 @@ use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
-use orien_ui::{Button, Theme};
+use orien_ui::{Button, FONT_MONO, Theme};
 
 pub fn render_sleep_popover(
     state: &AppState,
@@ -21,8 +21,8 @@ pub fn render_sleep_popover(
             .id(id)
             .flex_1()
             .h(px(28.0))
-            .rounded(px(6.0))
-            .bg(theme.surface_sidebar)
+            .rounded(px(8.0))
+            .bg(theme.surface_recessed)
             .border_1()
             .border_color(theme.border_subtle)
             .flex()
@@ -35,7 +35,8 @@ pub fn render_sleep_popover(
             })
             .child(
                 div()
-                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .text_size(px(11.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text_primary)
                     .child(label),
@@ -78,10 +79,13 @@ pub fn render_sleep_popover(
                             .px(px(6.0))
                             .py(px(2.0))
                             .rounded(px(4.0))
-                            .bg(theme.accent_muted)
-                            .text_xs()
+                            .bg(theme.surface_recessed)
+                            .border_1()
+                            .border_color(theme.border_subtle)
+                            .font_family(FONT_MONO)
+                            .text_size(px(11.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.accent_primary)
+                            .text_color(theme.text_primary)
                             .child(lbl),
                     )
                 }),
@@ -100,11 +104,11 @@ pub fn render_sleep_popover(
                 .id("sleep-eot-btn")
                 .h(px(28.0))
                 .px(px(10.0))
-                .rounded(px(6.0))
+                .rounded(px(8.0))
                 .bg(if is_eot {
                     theme.surface_active
                 } else {
-                    theme.surface_sidebar
+                    theme.surface_recessed
                 })
                 .border_1()
                 .border_color(if is_eot {
