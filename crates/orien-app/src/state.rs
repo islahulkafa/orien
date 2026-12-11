@@ -12,12 +12,11 @@ use orien_core::{
     AbLoop, Album, AlbumId, AlbumSort, Artist, ArtistId, ArtistSort, AudioDeviceInfo,
     AudioMeterSnapshot, Bs2bPreset, BufferProfile, CachedLyrics, Config, DacCapabilities,
     DeviceAudioProfile, DitherMode, EQ_BAND_COUNT, EqMode, EqPreset, FolderEntry,
-    GlobalHotkeysConfig, HotkeyAction, HotkeyBinding, LrcLibCandidate, LyricLine, Lyrics,
-    LyricsSource, OutputMode, ParametricBand, ParametricFilterType, ParametricProfile,
-    PlaybackQueue, PlaybackState, Playlist, PlaylistId, ReplayGainMode, ResamplerProfile,
+    GlobalHotkeysConfig, HotkeyAction, HotkeyBinding, LrcLibCandidate, Lyrics, LyricsSource,
+    OutputMode, ParametricBand, ParametricFilterType, ParametricProfile, PlaybackQueue,
+    PlaybackState, Playlist, PlaylistId, ReplayGainMode, ResamplerProfile, SavedIrProfile,
     ScrobbleProvider, SessionState, SignalPath, ThemeMode, Track, TrackId, VisualizerStyle,
-    WAVEFORM_BINS, active_lyric_index, effective_lyric_time_ms, format_equalizer_apo_txt,
-    parse_equalizer_apo_txt,
+    WAVEFORM_BINS, active_lyric_index, format_equalizer_apo_txt, parse_equalizer_apo_txt,
 };
 use orien_library::{
     AlbumTagUpdate, ArtSize, ArtworkCache, ArtworkEdit, AudioFileDetails, BatchTrackTagUpdate,
@@ -25,8 +24,8 @@ use orien_library::{
     SearchResults, TrackSort, TrackTagUpdate, WatchBatch, apply_incremental_paths,
     candidate_to_lyrics, export_m3u8, import_m3u8, is_audio_file, load_lyrics_from_file,
     probe_single_track, read_track_details, resolve_lyrics_with_source, save_sidecar_lrc,
-    scan_library_incremental, search_lrclib, write_album_batch_tags, write_replay_gain_tags,
-    write_selection_batch_tags, write_track_tags,
+    save_sidecar_ttml, scan_library_incremental, search_lrclib, write_album_batch_tags,
+    write_replay_gain_tags, write_selection_batch_tags, write_track_tags,
 };
 use orien_platform::{
     AppPaths, DiscordActivity, DiscordRpcBridge, GlobalHotkeyBridge, IpcCommand, OsMediaBridge,
@@ -34,8 +33,8 @@ use orien_platform::{
     TaskbarCommand, TrayCommand, UpdateCheckOutcome, UpdateReleaseInfo, apply_window_icon,
     check_for_updates, is_file_associations_registered, lastfm_get_session, lastfm_get_token,
     lookup_itunes_artwork_url, open_url_in_browser, pick_artwork_image_file, pick_eq_export_file,
-    pick_eq_import_file, pick_lrc_import_file, pick_m3u_export_file, pick_m3u_import_file,
-    pick_music_folder, register_file_associations, submit_lastfm_now_playing,
+    pick_eq_import_file, pick_ir_file, pick_lrc_import_file, pick_m3u_export_file,
+    pick_m3u_import_file, pick_music_folder, register_file_associations, submit_lastfm_now_playing,
     submit_lastfm_scrobble, submit_listenbrainz_now_playing, submit_listenbrainz_scrobble,
     tray_channel, unix_now_secs, unregister_file_associations, validate_listenbrainz_token,
 };
@@ -111,6 +110,7 @@ pub enum DspPopoverTab {
     #[default]
     Equalizer,
     Spatial,
+    Convolver,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -198,6 +198,46 @@ pub struct LoudnessProgress {
     pub finished: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PaletteFilter {
+    #[default]
+    All,
+    Tracks,
+    Albums,
+    Artists,
+}
+
+impl PaletteFilter {
+    pub const ALL: [Self; 4] = [Self::All, Self::Tracks, Self::Albums, Self::Artists];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Tracks => "Tracks",
+            Self::Albums => "Albums",
+            Self::Artists => "Artists",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::All => Self::Tracks,
+            Self::Tracks => Self::Albums,
+            Self::Albums => Self::Artists,
+            Self::Artists => Self::All,
+        }
+    }
+
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::All => Self::Artists,
+            Self::Tracks => Self::All,
+            Self::Albums => Self::Tracks,
+            Self::Artists => Self::Albums,
+        }
+    }
+}
+
 pub struct AppState {
     pub paths: AppPaths,
     pub config: Config,
@@ -282,6 +322,7 @@ pub struct AppState {
     pub active_lyrics: Lyrics,
     pub active_lyrics_source: LyricsSource,
     pub active_lyrics_offset_ms: i64,
+    pub show_lyric_sublines: bool,
     pub lyrics_status_notice: Option<String>,
     pub lyrics_search_modal: Option<LyricsSearchModalState>,
     pub lyrics_search_input: Entity<TextInput>,
@@ -326,6 +367,7 @@ pub struct AppState {
     pub playlist_status_notice: Option<String>,
     pub tag_editor: Option<TagEditorState>,
     pub palette_results: SearchResults,
+    pub palette_filter: PaletteFilter,
     pub palette_selected_index: usize,
     pub palette_scroll: ScrollHandle,
     pub track_list_scroll: UniformListScrollHandle,
@@ -535,6 +577,7 @@ impl AppState {
             active_lyrics: Lyrics::None,
             active_lyrics_source: LyricsSource::None,
             active_lyrics_offset_ms: 0,
+            show_lyric_sublines: true,
             lyrics_status_notice: None,
             lyrics_search_modal: None,
             lyrics_search_input,
@@ -578,6 +621,7 @@ impl AppState {
             playlist_status_notice: None,
             tag_editor: None,
             palette_results: SearchResults::default(),
+            palette_filter: PaletteFilter::All,
             palette_selected_index: 0,
             palette_scroll: ScrollHandle::new(),
             track_list_scroll: UniformListScrollHandle::new(),
@@ -1459,7 +1503,15 @@ impl AppState {
                             lib.read(|db| db.get_cached_lyrics_entry(track_id))
                         && (cached.lyrics != Lyrics::None || !allow_online)
                     {
-                        return cached;
+                        let ttml_exists = track_clone.path.with_extension("ttml").is_file();
+                        let stale_for_ttml = ttml_exists
+                            && !matches!(
+                                cached.source,
+                                LyricsSource::SidecarTtml | LyricsSource::Imported
+                            );
+                        if !stale_for_ttml {
+                            return cached;
+                        }
                     }
                     let (lyrics, source) = resolve_lyrics_with_source(&track_clone, allow_online);
                     let resolved = CachedLyrics {
@@ -1486,6 +1538,11 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    pub fn toggle_lyric_sublines(&mut self, cx: &mut Context<Self>) {
+        self.show_lyric_sublines = !self.show_lyric_sublines;
+        cx.notify();
     }
 
     fn set_lyrics_status_notice(&mut self, message: String, cx: &mut Context<Self>) {
@@ -1763,30 +1820,36 @@ impl AppState {
         let track_id = track.id;
         let lyrics = self.active_lyrics.clone();
         let offset_ms = self.active_lyrics_offset_ms;
+        let save_as_ttml = lyrics.has_rich_ttml();
         let baked_lyrics = match &lyrics {
-            Lyrics::Synced(lines) if offset_ms != 0 => Lyrics::Synced(
-                lines
-                    .iter()
-                    .map(|l| LyricLine {
-                        time_ms: effective_lyric_time_ms(l.time_ms, offset_ms),
-                        text: l.text.clone(),
-                    })
-                    .collect(),
-            ),
+            Lyrics::Synced(lines) if offset_ms != 0 => {
+                Lyrics::Synced(lines.iter().map(|l| l.with_offset(offset_ms)).collect())
+            }
             _ => lyrics.clone(),
         };
         let lib = self.library.clone();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { save_sidecar_lrc(&track, &lyrics, offset_ms) })
+                .spawn(async move {
+                    if save_as_ttml {
+                        save_sidecar_ttml(&track, &lyrics, offset_ms)
+                    } else {
+                        save_sidecar_lrc(&track, &lyrics, offset_ms)
+                    }
+                })
                 .await;
             let _ = this.update(cx, |state, cx| {
                 match res {
                     Ok(_) => {
+                        let new_source = if save_as_ttml {
+                            LyricsSource::SidecarTtml
+                        } else {
+                            LyricsSource::SidecarLrc
+                        };
                         let entry = CachedLyrics {
                             lyrics: baked_lyrics.clone(),
-                            source: LyricsSource::SidecarLrc,
+                            source: new_source,
                             offset_ms: 0,
                         };
                         if track_id.0 > 0
@@ -1796,10 +1859,15 @@ impl AppState {
                         }
                         if state.active_track.as_ref().map(|t| t.id) == Some(track_id) {
                             state.active_lyrics = baked_lyrics;
-                            state.active_lyrics_source = LyricsSource::SidecarLrc;
+                            state.active_lyrics_source = new_source;
                             state.active_lyrics_offset_ms = 0;
                             state.last_scrolled_lyric_idx = None;
-                            state.set_lyrics_status_notice("Saved .lrc".to_string(), cx);
+                            let notice = if save_as_ttml {
+                                "Saved .ttml"
+                            } else {
+                                "Saved .lrc"
+                            };
+                            state.set_lyrics_status_notice(notice.to_string(), cx);
                         }
                     }
                     Err(err) => {
@@ -2880,11 +2948,113 @@ impl AppState {
     pub fn set_stereo_balance(&mut self, balance: f32, cx: &mut Context<Self>) {
         let clamped = balance.clamp(-1.0, 1.0);
         self.config.dsp.balance = if clamped.abs() < 0.025 { 0.0 } else { clamped };
+        self.sync_dsp_change(cx);
+    }
+
+    fn sync_dsp_change(&mut self, cx: &mut Context<Self>) {
         self.audio
             .send(AudioCommand::SetDsp(self.config.dsp.clone()));
         self.sync_active_device_profile();
         let _ = self.config.save(&self.paths.config_file);
         cx.notify();
+    }
+
+    pub fn set_convolver_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.config.dsp.convolver.enabled = enabled;
+        self.sync_dsp_change(cx);
+    }
+
+    pub fn pick_convolver_ir_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { pick_ir_file() })
+                .await;
+            if let Some(path) = picked {
+                let _ = this.update(cx, |s, cx| s.load_convolver_ir_path(path, None, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn load_convolver_ir_path(
+        &mut self,
+        path: PathBuf,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let derived_name = name.filter(|n| !n.trim().is_empty()).or_else(|| {
+            path.file_stem()
+                .or_else(|| path.file_name())
+                .map(|s| s.to_string_lossy().to_string())
+        });
+        self.config.dsp.convolver.ir_path = Some(path);
+        self.config.dsp.convolver.ir_name = derived_name;
+        self.config.dsp.convolver.enabled = true;
+        self.sync_dsp_change(cx);
+    }
+
+    pub fn clear_convolver_ir(&mut self, cx: &mut Context<Self>) {
+        self.config.dsp.convolver.enabled = false;
+        self.config.dsp.convolver.ir_path = None;
+        self.config.dsp.convolver.ir_name = None;
+        self.sync_dsp_change(cx);
+    }
+
+    pub fn set_convolver_auto_normalize(&mut self, auto_normalize: bool, cx: &mut Context<Self>) {
+        self.config.dsp.convolver.auto_normalize = auto_normalize;
+        self.sync_dsp_change(cx);
+    }
+
+    pub fn set_convolver_gain_db(&mut self, gain_db: f32, cx: &mut Context<Self>) {
+        let clamped = gain_db.clamp(-18.0, 18.0);
+        self.config.dsp.convolver.gain_db = if clamped.abs() < 0.15 { 0.0 } else { clamped };
+        self.sync_dsp_change(cx);
+    }
+
+    pub fn set_convolver_wet_mix(&mut self, wet_mix: f32, cx: &mut Context<Self>) {
+        self.config.dsp.convolver.wet_mix = wet_mix.clamp(0.0, 1.0);
+        self.sync_dsp_change(cx);
+    }
+
+    pub fn save_current_ir_profile(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.config.dsp.convolver.ir_path.clone() else {
+            return;
+        };
+        let name = self
+            .config
+            .dsp
+            .convolver
+            .display_name()
+            .unwrap_or_else(|| "Impulse Response".to_string());
+        if let Some(existing) = self
+            .config
+            .saved_ir_profiles
+            .iter_mut()
+            .find(|p| p.path == path)
+        {
+            existing.name = name;
+        } else {
+            self.config
+                .saved_ir_profiles
+                .push(SavedIrProfile { name, path });
+        }
+        let _ = self.config.save(&self.paths.config_file);
+        cx.notify();
+    }
+
+    pub fn apply_saved_ir_profile(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(profile) = self.config.saved_ir_profiles.get(idx).cloned() {
+            self.load_convolver_ir_path(profile.path, Some(profile.name), cx);
+        }
+    }
+
+    pub fn delete_saved_ir_profile(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.config.saved_ir_profiles.len() {
+            self.config.saved_ir_profiles.remove(idx);
+            let _ = self.config.save(&self.paths.config_file);
+            cx.notify();
+        }
     }
 
     pub fn set_output_mode(&mut self, mode: OutputMode, cx: &mut Context<Self>) {
@@ -4148,6 +4318,7 @@ impl AppState {
 
     pub fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_command_palette = true;
+        self.palette_filter = PaletteFilter::All;
         self.palette_selected_index = 0;
         self.palette_scroll.set_offset(Point::default());
         let q = self.palette_input.read(cx).text().to_string();
@@ -4155,6 +4326,24 @@ impl AppState {
         let focus = self.palette_input.read(cx).focus_handle.clone();
         focus.focus(window, cx);
         cx.notify();
+    }
+
+    pub fn set_palette_filter(&mut self, filter: PaletteFilter, cx: &mut Context<Self>) {
+        if self.palette_filter != filter {
+            self.palette_filter = filter;
+            self.palette_selected_index = 0;
+            self.palette_scroll.set_offset(Point::default());
+            cx.notify();
+        }
+    }
+
+    pub fn cycle_palette_filter(&mut self, backward: bool, cx: &mut Context<Self>) {
+        let next = if backward {
+            self.palette_filter.prev()
+        } else {
+            self.palette_filter.next()
+        };
+        self.set_palette_filter(next, cx);
     }
 
     pub fn step_visual_frame(&mut self) -> bool {

@@ -1,4 +1,5 @@
 pub mod bs2b;
+pub mod convolver;
 pub mod crossfade;
 pub mod decoder;
 pub mod dither;
@@ -18,6 +19,7 @@ pub mod wasapi_exclusive;
 pub mod waveform;
 
 pub use bs2b::Bs2bStage;
+pub use convolver::{ConvolverMetadata, ConvolverStage};
 pub use crossfade::{CrossfadeMixer, should_crossfade};
 pub use dsp::{DspStage, ReplayGainStage, StereoStage, VolumeRamp};
 pub use engine::{AudioCommand, AudioEngine, EngineEvent};

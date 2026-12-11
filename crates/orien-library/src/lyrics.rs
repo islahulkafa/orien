@@ -18,14 +18,24 @@ struct LrcLibResponse {
 }
 
 /// Resolves lyrics in priority order:
-/// 1. Sidecar `.lrc` / `.txt` next to the audio file
-/// 2. Embedded `ItemKey::Lyrics` tag via `lofty`
+/// 1. Sidecar `.ttml` / `.lrc` / `.txt` next to the audio file
+/// 2. Embedded `ItemKey::Lyrics` tag via `lofty` (TTML, LRC, or plain)
 /// 3. Opt-in LRCLIB API lookup (only when `allow_online` is true)
 pub fn resolve_lyrics_for_track(track: &Track, allow_online: bool) -> Lyrics {
     resolve_lyrics_with_source(track, allow_online).0
 }
 
 pub fn resolve_lyrics_with_source(track: &Track, allow_online: bool) -> (Lyrics, LyricsSource) {
+    let ttml_path = track.path.with_extension("ttml");
+    if ttml_path.is_file()
+        && let Ok(raw) = fs::read_to_string(&ttml_path)
+    {
+        let lines = crate::ttml::parse_ttml(&raw);
+        if !lines.is_empty() {
+            return (Lyrics::Synced(lines), LyricsSource::SidecarTtml);
+        }
+    }
+
     let lrc_path = track.path.with_extension("lrc");
     if lrc_path.is_file()
         && let Ok(raw) = fs::read_to_string(&lrc_path)
@@ -100,7 +110,20 @@ pub fn search_lrclib(query: &str) -> Result<Vec<LrcLibCandidate>, String> {
 
 pub fn load_lyrics_from_file(path: &Path) -> Result<Lyrics, String> {
     let raw = fs::read_to_string(path).map_err(|e| format!("Could not read lyrics file: {e}"))?;
-    let parsed = parse_lrc_or_plain(&raw);
+    let is_ttml_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("ttml"));
+    let parsed = if is_ttml_ext {
+        let lines = crate::ttml::parse_ttml(&raw);
+        if lines.is_empty() {
+            Lyrics::None
+        } else {
+            Lyrics::Synced(lines)
+        }
+    } else {
+        parse_lyrics_auto(&raw)
+    };
     if parsed == Lyrics::None {
         return Err("Selected file contains no lyrics.".to_string());
     }
@@ -159,11 +182,31 @@ pub fn save_sidecar_lrc(track: &Track, lyrics: &Lyrics, offset_ms: i64) -> Resul
     Ok(dest)
 }
 
+pub fn save_sidecar_ttml(
+    track: &Track,
+    lyrics: &Lyrics,
+    offset_ms: i64,
+) -> Result<PathBuf, String> {
+    let Lyrics::Synced(lines) = lyrics else {
+        return Err("TTML export requires synced lyrics.".to_string());
+    };
+    let content = crate::ttml::format_ttml_content(lines, offset_ms)
+        .ok_or_else(|| "No lyrics available to save.".to_string())?;
+    let dest = track.path.with_extension("ttml");
+    let tmp = dest.with_extension("ttml.tmp");
+    fs::write(&tmp, content.as_bytes()).map_err(|e| format!("Failed writing .ttml file: {e}"))?;
+    fs::rename(&tmp, &dest).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed finalizing .ttml file: {e}")
+    })?;
+    Ok(dest)
+}
+
 fn read_embedded_lyrics(path: &Path) -> Option<Lyrics> {
     let tagged = Probe::open(path).ok()?.read().ok()?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
     let raw = tag.get_string(ItemKey::Lyrics)?;
-    let parsed = parse_lrc_or_plain(raw);
+    let parsed = parse_lyrics_auto(raw);
     if parsed == Lyrics::None {
         None
     } else {
@@ -202,6 +245,17 @@ fn fetch_lrclib(track: &Track) -> Option<Lyrics> {
         }
     }
     None
+}
+
+/// Auto-detects TTML XML, LRC, or plain text lyrics.
+pub fn parse_lyrics_auto(raw: &str) -> Lyrics {
+    if crate::ttml::looks_like_ttml(raw) {
+        let lines = crate::ttml::parse_ttml(raw);
+        if !lines.is_empty() {
+            return Lyrics::Synced(lines);
+        }
+    }
+    parse_lrc_or_plain(raw)
 }
 
 pub fn parse_lrc_or_plain(raw: &str) -> Lyrics {
@@ -252,10 +306,7 @@ pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
         }
         let text = strip_inline_lrc_timestamps(rest);
         for time_ms in timestamps {
-            out.push(LyricLine {
-                time_ms,
-                text: text.clone(),
-            });
+            out.push(LyricLine::simple(time_ms, text.clone()));
         }
     }
 
@@ -409,10 +460,73 @@ mod tests {
         assert!(cand.is_synced());
         assert_eq!(
             candidate_to_lyrics(&cand),
-            Lyrics::Synced(vec![LyricLine {
-                time_ms: 1_000,
-                text: "Hello".into(),
-            }])
+            Lyrics::Synced(vec![LyricLine::simple(1_000, "Hello".into())])
         );
+    }
+
+    #[test]
+    fn resolves_ttml_sidecar_before_lrc_and_auto_detects_ttml() {
+        // Legacy JSON rows without TTML fields must deserialize cleanly.
+        let legacy_json = r#"[{"time_ms":1000,"text":"Legacy"}]"#;
+        let decoded: Vec<LyricLine> = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(decoded, vec![LyricLine::simple(1_000, "Legacy".into())]);
+        let dir = std::env::temp_dir().join(format!(
+            "orien_ttml_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("song.flac");
+        let lrc = dir.join("song.lrc");
+        let ttml = dir.join("song.ttml");
+        fs::write(&audio, b"").unwrap();
+        fs::write(&lrc, "[00:01.00]From LRC").unwrap();
+        fs::write(
+            &ttml,
+            "<tt xmlns=\"http://www.w3.org/ns/ttml\"><body><div><p begin=\"00:02.000\" end=\"00:04.000\">From TTML</p></div></body></tt>",
+        )
+        .unwrap();
+
+        let track = Track {
+            id: orien_core::TrackId(1),
+            path: audio,
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album_artist: "Artist".into(),
+            album: "Album".into(),
+            track_number: None,
+            disc_number: None,
+            year: None,
+            genre: None,
+            duration_ms: 180_000,
+            codec: "FLAC".into(),
+            sample_rate: 44_100,
+            bit_depth: Some(16),
+            bitrate_kbps: None,
+            channels: 2,
+            replay_gain_track_db: None,
+            replay_gain_album_db: None,
+            replay_gain_peak: None,
+            art_hash: None,
+            is_favorite: false,
+            play_count: 0,
+            last_played_at: None,
+            date_added: 0,
+        };
+
+        let (resolved, source) = resolve_lyrics_with_source(&track, false);
+        assert_eq!(source, LyricsSource::SidecarTtml);
+        match resolved {
+            Lyrics::Synced(lines) => {
+                assert_eq!(lines.len(), 1);
+                assert_eq!(lines[0].text, "From TTML");
+                assert_eq!(lines[0].time_ms, 2_000);
+            }
+            other => panic!("expected Synced TTML, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

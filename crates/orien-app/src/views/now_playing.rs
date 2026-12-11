@@ -5,8 +5,8 @@ use gpui::{
     ease_out_quint, hsla, img, linear_color_stop, linear_gradient, px,
 };
 use orien_core::{
-    AlbumId, ArtistId, Lyrics, PlaybackState, RepeatMode, active_lyric_index,
-    effective_lyric_time_ms,
+    AlbumId, ArtistId, LyricSpan, Lyrics, PlaybackState, RepeatMode, active_lyric_index,
+    effective_lyric_time_ms, span_progress,
 };
 use orien_library::{ArtSize, strip_inline_lrc_timestamps};
 use orien_ui::{
@@ -85,6 +85,9 @@ pub fn render_now_playing(
         Lyrics::Synced(lines) => {
             let offset_ms = state.active_lyrics_offset_ms;
             let active_idx = active_lyric_index(lines, state.position_ms, offset_ms);
+            let primary_agent = lines.iter().find_map(|l| l.agent.as_deref());
+            let show_sublines = state.show_lyric_sublines;
+            let position_ms = state.position_ms;
 
             let mut rows = Vec::with_capacity(7);
             for offset in -3_isize..=3_isize {
@@ -97,9 +100,12 @@ pub fn render_now_playing(
                 let idx = target_idx as usize;
                 let line = &lines[idx];
                 let effective_ms = effective_lyric_time_ms(line.time_ms, offset_ms);
-                let is_active = offset == 0 && state.position_ms >= effective_ms;
+                let is_active = offset == 0 && position_ms >= effective_ms;
                 let is_outgoing = offset == -1 && active_idx > 0;
                 let abs_dist = offset.unsigned_abs();
+                let is_duet_right = primary_agent
+                    .zip(line.agent.as_deref())
+                    .is_some_and(|(p, a)| a != p);
 
                 let e_seek = entity.clone();
                 let seek_ms = effective_ms;
@@ -110,23 +116,69 @@ pub fn render_now_playing(
                     cleaned.into()
                 };
 
+                let bg_text_opt: Option<SharedString> = line
+                    .bg_text
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string().into());
+                let rom_opt: Option<SharedString> = if show_sublines {
+                    line.romanization.clone().map(Into::into)
+                } else {
+                    None
+                };
+                let tr_opt: Option<SharedString> = if show_sublines {
+                    line.translation.clone().map(Into::into)
+                } else {
+                    None
+                };
+
                 let row = div()
                     .id(("lyric-line", idx))
                     .w_full()
                     .py(px(4.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .when(is_duet_right, |el| el.items_end())
                     .cursor_pointer()
                     .on_click(move |_, _, cx| {
                         e_seek.update(cx, |s, cx| s.seek_ms(seek_ms, cx));
                     });
 
+                let sub_alpha = if is_active {
+                    0.78
+                } else {
+                    match abs_dist {
+                        1 => 0.45,
+                        2 => 0.25,
+                        _ => 0.14,
+                    }
+                };
+                let sub_color = theme.text_secondary.opacity(sub_alpha);
+
                 let row_el = if is_active {
                     let text_primary = theme.text_primary;
+                    let text_secondary = theme.text_secondary;
+                    let line_spans = line.spans.clone();
+                    let bg_spans = line.bg_spans.clone();
+                    let has_word_spans = !line_spans.is_empty();
                     row.with_animation(
                         ("lyric-active-anim", idx),
                         Animation::new(Duration::from_millis(380)).with_easing(ease_out_quint()),
                         move |el, delta| {
                             let size_px = 19.0 + 13.0 * delta;
-                            el.opacity(0.6 + 0.4 * delta).child(
+                            let main_el = if has_word_spans {
+                                render_karaoke_spans(
+                                    &line_spans,
+                                    position_ms,
+                                    offset_ms,
+                                    size_px,
+                                    gpui::FontWeight::BOLD,
+                                    text_primary,
+                                    is_duet_right,
+                                )
+                                .into_any_element()
+                            } else {
                                 div()
                                     .w_full()
                                     .min_w_0()
@@ -134,8 +186,58 @@ pub fn render_now_playing(
                                     .line_height(px(size_px * 1.25))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(text_primary)
-                                    .child(text.clone()),
-                            )
+                                    .when(is_duet_right, |d| d.text_right())
+                                    .child(text.clone())
+                                    .into_any_element()
+                            };
+                            el.opacity(0.6 + 0.4 * delta)
+                                .child(main_el)
+                                .when(!bg_spans.is_empty(), |d| {
+                                    d.child(render_karaoke_spans(
+                                        &bg_spans,
+                                        position_ms,
+                                        offset_ms,
+                                        size_px * 0.62,
+                                        gpui::FontWeight::MEDIUM,
+                                        text_secondary,
+                                        is_duet_right,
+                                    ))
+                                })
+                                .when(bg_spans.is_empty(), |d| {
+                                    d.when_some(bg_text_opt.clone(), |d, bg| {
+                                        d.child(
+                                            div()
+                                                .w_full()
+                                                .text_size(px(size_px * 0.62))
+                                                .line_height(px(size_px * 0.8))
+                                                .text_color(text_secondary.opacity(0.75))
+                                                .when(is_duet_right, |x| x.text_right())
+                                                .child(bg),
+                                        )
+                                    })
+                                })
+                                .when_some(rom_opt.clone(), |d, rm| {
+                                    d.child(
+                                        div()
+                                            .w_full()
+                                            .text_size(px(13.0))
+                                            .line_height(px(18.0))
+                                            .text_color(sub_color)
+                                            .when(is_duet_right, |x| x.text_right())
+                                            .child(rm),
+                                    )
+                                })
+                                .when_some(tr_opt.clone(), |d, tr| {
+                                    d.child(
+                                        div()
+                                            .w_full()
+                                            .text_size(px(14.0))
+                                            .line_height(px(20.0))
+                                            .text_color(sub_color)
+                                            .when(is_duet_right, |x| x.text_right())
+                                            .child(tr),
+                                    )
+                                })
                         },
                     )
                     .into_any_element()
@@ -147,17 +249,39 @@ pub fn render_now_playing(
                         Animation::new(Duration::from_millis(380)).with_easing(ease_out_quint()),
                         move |el, delta| {
                             let size_px = 32.0 - 13.0 * delta;
-                            el.opacity(1.0 - 0.42 * delta).child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .text_size(px(size_px))
-                                    .line_height(px(size_px * 1.3))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(text_secondary)
-                                    .hover(move |s| s.text_color(hover_color))
-                                    .child(text.clone()),
-                            )
+                            el.opacity(1.0 - 0.42 * delta)
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_size(px(size_px))
+                                        .line_height(px(size_px * 1.3))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(text_secondary)
+                                        .when(is_duet_right, |x| x.text_right())
+                                        .hover(move |s| s.text_color(hover_color))
+                                        .child(text.clone()),
+                                )
+                                .when_some(bg_text_opt.clone(), |d, bg| {
+                                    d.child(
+                                        div()
+                                            .w_full()
+                                            .text_size(px(13.0))
+                                            .text_color(text_secondary.opacity(0.6))
+                                            .when(is_duet_right, |x| x.text_right())
+                                            .child(bg),
+                                    )
+                                })
+                                .when_some(tr_opt.clone(), |d, tr| {
+                                    d.child(
+                                        div()
+                                            .w_full()
+                                            .text_size(px(12.0))
+                                            .text_color(sub_color)
+                                            .when(is_duet_right, |x| x.text_right())
+                                            .child(tr),
+                                    )
+                                })
                         },
                     )
                     .into_any_element()
@@ -181,9 +305,30 @@ pub fn render_now_playing(
                                 gpui::FontWeight::NORMAL
                             })
                             .text_color(color)
+                            .when(is_duet_right, |x| x.text_right())
                             .hover(move |s| s.text_color(hover_color))
                             .child(text),
                     )
+                    .when_some(bg_text_opt, |d, bg| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .text_size(px((size_px * 0.72).max(11.0)))
+                                .text_color(color.opacity(0.8))
+                                .when(is_duet_right, |x| x.text_right())
+                                .child(bg),
+                        )
+                    })
+                    .when_some(tr_opt, |d, tr| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .text_size(px(12.0))
+                                .text_color(sub_color)
+                                .when(is_duet_right, |x| x.text_right())
+                                .child(tr),
+                        )
+                    })
                     .into_any_element()
                 };
 
@@ -295,7 +440,7 @@ pub fn render_now_playing(
                                 .on_click(move |_, _, cx| {
                                     e_empty_import.update(cx, |s, cx| s.import_lrc_dialog(cx));
                                 })
-                                .child("Import .lrc"),
+                                .child("Import Lyrics"),
                         ),
                 )
                 .into_any_element()
@@ -849,6 +994,65 @@ trait WhenExt: Sized {
 
 impl<T> WhenExt for T {}
 
+fn render_karaoke_spans(
+    spans: &[LyricSpan],
+    position_ms: u64,
+    offset_ms: i64,
+    font_size: f32,
+    weight: gpui::FontWeight,
+    base_color: gpui::Hsla,
+    is_right: bool,
+) -> gpui::Div {
+    let mut words: Vec<Vec<(String, f32)>> = Vec::new();
+    let mut current_word: Vec<(String, f32)> = Vec::new();
+
+    for span in spans {
+        let p = span_progress(span, position_ms, offset_ms);
+        let has_trailing_space = span.text.ends_with(' ');
+        let trimmed = span.text.trim_end_matches(' ');
+        if !trimmed.is_empty() {
+            current_word.push((trimmed.to_string(), p));
+        }
+        if has_trailing_space && !current_word.is_empty() {
+            words.push(std::mem::take(&mut current_word));
+        }
+    }
+    if !current_word.is_empty() {
+        words.push(current_word);
+    }
+
+    let word_gap = (font_size * 0.28).max(4.0);
+    let mut container = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .items_baseline()
+        .gap_x(px(word_gap))
+        .gap_y(px(2.0));
+    if is_right {
+        container = container.justify_end();
+    }
+
+    for word in words {
+        let mut word_row = div().flex().items_baseline();
+        for (syllable, p) in word {
+            let alpha = 0.28 + 0.72 * p;
+            word_row = word_row.child(
+                div()
+                    .text_size(px(font_size))
+                    .line_height(px(font_size * 1.25))
+                    .font_weight(weight)
+                    .text_color(base_color.opacity(alpha))
+                    .child(syllable),
+            );
+        }
+        container = container.child(word_row);
+    }
+
+    container
+}
+
 fn render_lyrics_footer(
     state: &AppState,
     entity: &Entity<AppState>,
@@ -857,6 +1061,12 @@ fn render_lyrics_footer(
 ) -> impl IntoElement {
     let has_lyrics = state.active_lyrics != Lyrics::None;
     let is_synced = matches!(state.active_lyrics, Lyrics::Synced(_));
+    let has_sublines = state.active_lyrics.has_sublines();
+    let save_label = if state.active_lyrics.has_rich_ttml() {
+        "Save .ttml"
+    } else {
+        "Save .lrc"
+    };
     let offset_ms = state.active_lyrics_offset_ms;
     let source_or_notice: SharedString = state
         .lyrics_status_notice
@@ -873,6 +1083,7 @@ fn render_lyrics_footer(
     let e_minus = entity.clone();
     let e_reset = entity.clone();
     let e_plus = entity.clone();
+    let e_sub = entity.clone();
     let e_search = entity.clone();
     let e_import = entity.clone();
     let e_save = entity.clone();
@@ -955,6 +1166,35 @@ fn render_lyrics_footer(
                 .flex()
                 .items_center()
                 .gap(px(4.0))
+                .when(has_sublines, |el| {
+                    el.child(
+                        div()
+                            .id("np-lrc-sublines")
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .bg(if state.show_lyric_sublines {
+                                hover_tint
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .hover(move |s| s.bg(hover_tint))
+                            .active(|s| s.opacity(0.75))
+                            .text_xs()
+                            .text_color(if state.show_lyric_sublines {
+                                theme.text_primary
+                            } else {
+                                theme.text_muted
+                            })
+                            .on_click(move |_, _, cx| {
+                                e_sub.update(cx, |s, cx| s.toggle_lyric_sublines(cx));
+                            })
+                            .child("Sub"),
+                    )
+                })
                 .child(
                     action_btn("np-lrc-search", "Search").on_click(move |_, win, cx| {
                         e_search.update(cx, |s, cx| s.open_lyrics_search_modal(win, cx));
@@ -967,7 +1207,7 @@ fn render_lyrics_footer(
                 )
                 .when(has_lyrics, |el| {
                     el.child(
-                        action_btn("np-lrc-save", "Save .lrc").on_click(move |_, _, cx| {
+                        action_btn("np-lrc-save", save_label).on_click(move |_, _, cx| {
                             e_save.update(cx, |s, cx| s.save_active_lyrics_sidecar(cx));
                         }),
                     )

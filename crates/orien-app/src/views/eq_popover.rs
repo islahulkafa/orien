@@ -41,6 +41,7 @@ pub fn render_eq_popover(
     let e_bypass = entity.clone();
     let e_tab_eq = entity.clone();
     let e_tab_sp = entity.clone();
+    let e_tab_conv = entity.clone();
 
     div()
         .id("eq-popover")
@@ -126,6 +127,20 @@ pub fn render_eq_popover(
                                             });
                                         },
                                     ),
+                                )
+                                .child(
+                                    SegmentButton::new(
+                                        "dsp-tab-convolver",
+                                        "Convolver",
+                                        state.dsp_popover_tab == DspPopoverTab::Convolver,
+                                    )
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            e_tab_conv.update(cx, |s, cx| {
+                                                s.set_dsp_popover_tab(DspPopoverTab::Convolver, cx)
+                                            });
+                                        },
+                                    ),
                                 ),
                         )
                         .child(
@@ -152,6 +167,9 @@ pub fn render_eq_popover(
         })
         .when(state.dsp_popover_tab == DspPopoverTab::Spatial, |el| {
             el.child(render_spatial_tab(state, entity, cx))
+        })
+        .when(state.dsp_popover_tab == DspPopoverTab::Convolver, |el| {
+            el.child(render_convolver_tab(state, entity, cx))
         })
 }
 
@@ -997,4 +1015,385 @@ fn render_spatial_tab(state: &AppState, entity: &Entity<AppState>, cx: &App) -> 
                         ),
                 ),
         )
+}
+
+fn render_convolver_tab(state: &AppState, entity: &Entity<AppState>, cx: &App) -> gpui::Div {
+    let theme = Theme::get(cx);
+    let conv = &state.config.dsp.convolver;
+    let sp = state.signal_path();
+
+    let e_toggle = entity.clone();
+    let e_load = entity.clone();
+    let e_clear = entity.clone();
+    let e_norm = entity.clone();
+    let e_gain = entity.clone();
+    let e_gain_reset = entity.clone();
+    let e_wet = entity.clone();
+    let e_save = entity.clone();
+
+    let ir_title: SharedString = conv
+        .display_name()
+        .unwrap_or_else(|| "No Impulse Response Loaded".to_string())
+        .into();
+
+    let meta_line: SharedString = if let Some(ref err) = sp.convolver_error {
+        err.clone().into()
+    } else if conv.ir_path.is_none() {
+        "Load a Mono (1ch), Stereo (2ch), or True Stereo (4ch) .wav / .flac / .aiff IR.".into()
+    } else if sp.convolver_taps > 0 {
+        let ch_lbl = match sp.convolver_channels {
+            1 => "1ch Mono",
+            2 => "2ch Stereo",
+            4 => "4ch True Stereo",
+            n => return_unknown_ch_label(n),
+        };
+        let dev_sr = sp.device_sample_rate.max(44_100);
+        let dur_ms = (sp.convolver_taps as f32 / dev_sr as f32) * 1000.0;
+        if sp.convolver_resampled {
+            format!(
+                "{ch_lbl} | {} -> {} Hz | {} taps ({dur_ms:.1} ms) | Resampled",
+                sp.convolver_source_rate, dev_sr, sp.convolver_taps
+            )
+            .into()
+        } else {
+            format!(
+                "{ch_lbl} | {} Hz | {} taps ({dur_ms:.1} ms)",
+                sp.convolver_source_rate, sp.convolver_taps
+            )
+            .into()
+        }
+    } else {
+        conv.ir_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+            .into()
+    };
+
+    let gain_norm = ((conv.gain_db + 18.0) / 36.0).clamp(0.0, 1.0);
+    let gain_label: SharedString = format!("{:+.1} dB", conv.gain_db).into();
+    let wet_norm = conv.wet_mix.clamp(0.0, 1.0);
+    let wet_label: SharedString = format!("{}%", (wet_norm * 100.0).round() as u32).into();
+
+    let saved_chips: Vec<_> = state
+        .config
+        .saved_ir_profiles
+        .iter()
+        .enumerate()
+        .map(|(idx, prof)| {
+            let e_apply = entity.clone();
+            let e_del = entity.clone();
+            let active = conv.ir_path.as_ref() == Some(&prof.path);
+            let label = prof.name.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .bg(if active {
+                    theme.accent_muted
+                } else {
+                    theme.surface_recessed
+                })
+                .border_1()
+                .border_color(if active {
+                    theme.accent_primary
+                } else {
+                    theme.border_subtle
+                })
+                .child(
+                    div()
+                        .id(("conv-prof-apply", idx))
+                        .cursor_pointer()
+                        .text_xs()
+                        .font_weight(if active {
+                            gpui::FontWeight::SEMIBOLD
+                        } else {
+                            gpui::FontWeight::MEDIUM
+                        })
+                        .text_color(theme.text_primary)
+                        .child(label)
+                        .on_click(move |_, _, cx| {
+                            e_apply.update(cx, |s, cx| s.apply_saved_ir_profile(idx, cx));
+                        }),
+                )
+                .child(
+                    div()
+                        .id(("conv-prof-del", idx))
+                        .cursor_pointer()
+                        .px(px(3.0))
+                        .text_xs()
+                        .text_color(theme.text_muted)
+                        .hover(|s| s.text_color(theme.status_danger))
+                        .child("x")
+                        .on_click(move |_, _, cx| {
+                            e_del.update(cx, |s, cx| s.delete_saved_ir_profile(idx, cx));
+                        }),
+                )
+        })
+        .collect();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(ToggleSwitch::new("conv-enable-toggle", conv.enabled).on_toggle(
+                            move |_, _, cx| {
+                                e_toggle.update(cx, |s, cx| {
+                                    s.set_convolver_enabled(!s.config.dsp.convolver.enabled, cx)
+                                });
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.text_primary)
+                                .child("Partitioned FFT Convolution (IR)"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            Button::new("conv-load-ir", "Load IR...")
+                                .compact(true)
+                                .on_click(move |_, _, cx| {
+                                    e_load.update(cx, |s, cx| s.pick_convolver_ir_dialog(cx));
+                                }),
+                        )
+                        .when(conv.ir_path.is_some(), |el| {
+                            el.child(
+                                Button::new("conv-clear-ir", "Clear")
+                                    .compact(true)
+                                    .on_click(move |_, _, cx| {
+                                        e_clear.update(cx, |s, cx| s.clear_convolver_ir(cx));
+                                    }),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .bg(theme.surface_recessed)
+                .border_1()
+                .border_color(if sp.convolver_error.is_some() {
+                    theme.status_danger
+                } else {
+                    theme.border_subtle
+                })
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text_primary)
+                        .child(ir_title),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.0))
+                        .text_color(if sp.convolver_error.is_some() {
+                            theme.status_danger
+                        } else {
+                            theme.text_muted
+                        })
+                        .child(meta_line),
+                ),
+        )
+        .child(
+            div()
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .bg(theme.surface_recessed)
+                .border_1()
+                .border_color(theme.border_subtle)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(theme.text_primary)
+                                        .child("Auto-Normalize IR Energy"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.text_muted)
+                                        .child("Scales impulse response RMS energy to unity while preserving L/R balance."),
+                                ),
+                        )
+                        .child(
+                            ToggleSwitch::new("conv-norm-toggle", conv.auto_normalize).on_toggle(
+                                move |_, _, cx| {
+                                    e_norm.update(cx, |s, cx| {
+                                        s.set_convolver_auto_normalize(
+                                            !s.config.dsp.convolver.auto_normalize,
+                                            cx,
+                                        )
+                                    });
+                                },
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.text_primary)
+                                .child("Gain Trim"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    Slider::new("conv-gain-slider", gain_norm)
+                                        .width(180.0)
+                                        .on_change(move |v, _, cx| {
+                                            let db = (v * 36.0) - 18.0;
+                                            e_gain.update(cx, |s, cx| s.set_convolver_gain_db(db, cx));
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(56.0))
+                                        .text_right()
+                                        .font_family(FONT_MONO)
+                                        .text_xs()
+                                        .text_color(theme.text_primary)
+                                        .child(gain_label),
+                                )
+                                .child(
+                                    Button::new("conv-gain-reset", "0 dB")
+                                        .compact(true)
+                                        .on_click(move |_, _, cx| {
+                                            e_gain_reset.update(cx, |s, cx| {
+                                                s.set_convolver_gain_db(0.0, cx)
+                                            });
+                                        }),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.text_primary)
+                                .child("Wet / Dry Mix"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    Slider::new("conv-wet-slider", wet_norm)
+                                        .width(180.0)
+                                        .on_change(move |v, _, cx| {
+                                            e_wet.update(cx, |s, cx| s.set_convolver_wet_mix(v, cx));
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(56.0))
+                                        .text_right()
+                                        .font_family(FONT_MONO)
+                                        .text_xs()
+                                        .text_color(theme.text_primary)
+                                        .child(wet_label),
+                                ),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.text_muted)
+                                .child("Saved IR Profiles"),
+                        )
+                        .when(conv.ir_path.is_some(), |el| {
+                            el.child(
+                                Button::new("conv-save-prof", "Save Current")
+                                    .compact(true)
+                                    .on_click(move |_, _, cx| {
+                                        e_save.update(cx, |s, cx| s.save_current_ir_profile(cx));
+                                    }),
+                            )
+                        }),
+                )
+                .when(saved_chips.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.text_muted)
+                            .child("No saved IR profiles yet. Load an IR and click Save Current."),
+                    )
+                })
+                .when(!saved_chips.is_empty(), |el| {
+                    el.child(div().flex().flex_wrap().gap(px(6.0)).children(saved_chips))
+                }),
+        )
+}
+
+fn return_unknown_ch_label(ch: u16) -> &'static str {
+    match ch {
+        1 => "1ch Mono",
+        2 => "2ch Stereo",
+        4 => "4ch True Stereo",
+        _ => "Multi-ch",
+    }
 }

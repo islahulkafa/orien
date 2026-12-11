@@ -256,6 +256,7 @@ pub fn render_settings_view(
 
     let section = |title: &'static str| {
         div()
+            .w_full()
             .p(px(20.0))
             .rounded(px(12.0))
             .bg(theme.surface_elevated)
@@ -263,57 +264,93 @@ pub fn render_settings_view(
             .border_color(theme.border_subtle)
             .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(px(14.0))
             .child(
                 div()
+                    .pb(px(10.0))
+                    .border_b_1()
+                    .border_color(theme.border_subtle)
                     .text_sm()
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.text_primary)
                     .child(title),
             )
     };
 
     let active_tab = state.settings_tab;
-    let tab_bar = div()
-        .pb(px(4.0))
-        .flex()
-        .items_center()
-        .child(
-            SegmentedTray::new().children(SettingsTab::ALL.into_iter().enumerate().map(
-                |(idx, tab)| {
-                    let is_active = active_tab == tab;
-                    let e_tab = entity.clone();
-                    SegmentButton::new(("settings-tab", idx), tab.label(), is_active).on_click(
-                        move |_, _, cx| {
-                            e_tab.update(cx, |s, cx| s.set_settings_tab(tab, cx));
-                        },
-                    )
-                },
-            )),
-        );
+    let tab_bar =
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                SegmentedTray::new().children(SettingsTab::ALL.into_iter().enumerate().map(
+                    |(idx, tab)| {
+                        let is_active = active_tab == tab;
+                        let e_tab = entity.clone();
+                        SegmentButton::new(("settings-tab", idx), tab.label(), is_active).on_click(
+                            move |_, _, cx| {
+                                e_tab.update(cx, |s, cx| s.set_settings_tab(tab, cx));
+                            },
+                        )
+                    },
+                )),
+            );
 
     div()
-        .id("settings-scroll")
         .flex_1()
         .h_full()
         .bg(theme.surface_base)
-        .overflow_y_scroll()
-        .p(px(24.0))
+        .flex()
+        .flex_col()
         .child(
             div()
                 .w_full()
-                .max_w(px(860.0))
+                .px(px(24.0))
+                .pt(px(20.0))
+                .pb(px(14.0))
+                .border_b_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.surface_base)
                 .flex()
                 .flex_col()
-                .gap(px(20.0))
+                .items_center()
                 .child(
                     div()
-                        .text_size(px(20.0))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_primary)
-                        .child("Settings"),
-                )
-                .child(tab_bar)
+                        .w_full()
+                        .max_w(px(1080.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .text_size(px(20.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.text_primary)
+                                .child("Settings"),
+                        )
+                        .child(tab_bar),
+                ),
+        )
+        .child(
+            div()
+                .id("settings-scroll")
+                .flex_1()
+                .w_full()
+                .overflow_y_scroll()
+                .px(px(24.0))
+                .py(px(20.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(1080.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(18.0))
                 .when(active_tab == SettingsTab::Library, |el| {
                     let e_full_scan = entity.clone();
                     let e_cancel_scan = entity.clone();
@@ -929,7 +966,7 @@ pub fn render_settings_view(
                                                 div()
                                                     .text_xs()
                                                     .text_color(theme.text_muted)
-                                                    .child("Cleanly bypasses EQ, BS2B crossfeed, stereo balance, mono downmix, and limiter for bit-perfect output."),
+                                                    .child("Cleanly bypasses EQ, Convolver, BS2B crossfeed, stereo balance, mono downmix, and limiter for bit-perfect output."),
                                             ),
                                     )
                                     .child(
@@ -1070,6 +1107,57 @@ pub fn render_settings_view(
                                             ),
                                     ),
                             )
+                            .child({
+                                let e_open_conv = entity.clone();
+                                let conv_summary = if dsp.convolver.is_active() {
+                                    format!(
+                                        "Active ({})",
+                                        dsp.convolver
+                                            .display_name()
+                                            .unwrap_or_else(|| "IR".to_string())
+                                    )
+                                } else if let Some(name) = dsp.convolver.display_name() {
+                                    format!("Loaded ({name}, bypassed)")
+                                } else {
+                                    "Off (no IR loaded)".to_string()
+                                };
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_secondary)
+                                            .child("Convolution (IR)"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.text_muted)
+                                                    .child(conv_summary),
+                                            )
+                                            .child(
+                                                Button::new(
+                                                    "settings-open-convolver",
+                                                    "Open Convolver",
+                                                )
+                                                .on_click(move |_, _, cx| {
+                                                    e_open_conv.update(cx, |s, cx| {
+                                                        s.dsp_popover_tab = DspPopoverTab::Convolver;
+                                                        s.show_eq_popover = true;
+                                                        s.show_signal_popover = false;
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                            ),
+                                    )
+                            })
                     })
                     .child({
                         let e_prof_toggle = entity.clone();
@@ -2138,6 +2226,7 @@ pub fn render_settings_view(
                         }),
                     )
                 }),
+                ),
         )
 }
 

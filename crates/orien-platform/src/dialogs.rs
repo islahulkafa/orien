@@ -46,7 +46,7 @@ pub fn pick_artwork_image_file() -> Option<PathBuf> {
 pub fn pick_lrc_import_file() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_title("Import Lyrics File")
-        .add_filter("Lyrics", &["lrc", "txt"])
+        .add_filter("Lyrics", &["ttml", "lrc", "txt"])
         .pick_file()
 }
 
@@ -78,4 +78,11 @@ pub fn pick_eq_export_file(default_name: &str) -> Option<PathBuf> {
         .set_file_name(&file_name)
         .add_filter("EqualizerAPO Profile", &["txt"])
         .save_file()
+}
+
+pub fn pick_ir_file() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Load Impulse Response (IR)")
+        .add_filter("Impulse Responses", &["wav", "flac", "aiff", "aif"])
+        .pick_file()
 }

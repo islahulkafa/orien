@@ -363,11 +363,31 @@ pub fn submit_lastfm_scrobble(
 }
 
 pub fn open_url_in_browser(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("refusing to open non-HTTP(S) URL".to_string());
+    }
+
     #[cfg(target_os = "windows")]
     {
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        };
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         use windows::core::{HSTRING, w};
+
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+
+        let com_hr =
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        let _com_guard = ComGuard(com_hr.is_ok());
 
         let target = HSTRING::from(url);
         let hinst = unsafe { ShellExecuteW(None, w!("open"), &target, None, None, SW_SHOWNORMAL) };
@@ -386,6 +406,12 @@ pub fn open_url_in_browser(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_url_in_browser_rejects_non_http_schemes() {
+        assert!(open_url_in_browser("file:///C:/Windows/System32/calc.exe").is_err());
+        assert!(open_url_in_browser("javascript:alert(1)").is_err());
+    }
 
     #[test]
     fn tracker_enforces_duration_threshold_and_ignores_seeks() {

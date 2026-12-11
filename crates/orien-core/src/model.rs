@@ -306,6 +306,14 @@ pub struct SignalPath {
     pub dither_active: bool,
     pub buffer_profile: BufferProfile,
     pub output_buffer_ms: Option<f32>,
+    pub convolver_active: bool,
+    pub convolver_label: Option<String>,
+    pub convolver_channels: u16,
+    pub convolver_source_rate: u32,
+    pub convolver_taps: usize,
+    pub convolver_resampled: bool,
+    pub convolver_wet_mix: f32,
+    pub convolver_error: Option<String>,
 }
 
 pub const EQ_BAND_COUNT: usize = 10;
@@ -465,11 +473,63 @@ impl Bs2bConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct ConvolverConfig {
+    pub enabled: bool,
+    pub ir_path: Option<PathBuf>,
+    pub ir_name: Option<String>,
+    pub auto_normalize: bool,
+    pub gain_db: f32,
+    pub wet_mix: f32,
+}
+
+impl Default for ConvolverConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ir_path: None,
+            ir_name: None,
+            auto_normalize: true,
+            gain_db: 0.0,
+            wet_mix: 1.0,
+        }
+    }
+}
+
+impl ConvolverConfig {
+    pub fn is_active(&self) -> bool {
+        self.enabled && self.ir_path.is_some()
+    }
+
+    pub fn display_name(&self) -> Option<String> {
+        if let Some(name) = self
+            .ir_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(name.to_string());
+        }
+        self.ir_path
+            .as_deref()
+            .and_then(|p| p.file_stem().or_else(|| p.file_name()))
+            .map(|s| s.to_string_lossy().to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedIrProfile {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DspConfig {
     pub bypass_all: bool,
     pub bs2b: Bs2bConfig,
     pub mono_downmix: bool,
     pub balance: f32,
+    pub convolver: ConvolverConfig,
 }
 
 impl Default for DspConfig {
@@ -479,13 +539,22 @@ impl Default for DspConfig {
             bs2b: Bs2bConfig::default(),
             mono_downmix: false,
             balance: 0.0,
+            convolver: ConvolverConfig::default(),
         }
     }
 }
 
 impl DspConfig {
+    pub fn has_convolver_active(&self) -> bool {
+        !self.bypass_all && self.convolver.is_active()
+    }
+
     pub fn has_spatial_or_stereo_active(&self) -> bool {
-        !self.bypass_all && (self.bs2b.enabled || self.mono_downmix || self.balance.abs() >= 1e-3)
+        !self.bypass_all
+            && (self.bs2b.enabled
+                || self.mono_downmix
+                || self.balance.abs() >= 1e-3
+                || self.convolver.is_active())
     }
 }
 
@@ -667,10 +736,71 @@ impl Default for CrossfadeConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LyricSpan {
+    pub begin_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LyricLine {
     pub time_ms: u64,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<LyricSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bg_spans: Vec<LyricSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub romanization: Option<String>,
+}
+
+impl LyricLine {
+    pub fn simple(time_ms: u64, text: String) -> Self {
+        Self {
+            time_ms,
+            text,
+            ..Default::default()
+        }
+    }
+
+    pub fn is_rich_ttml(&self) -> bool {
+        !self.spans.is_empty()
+            || self.bg_text.is_some()
+            || !self.bg_spans.is_empty()
+            || self.agent.is_some()
+            || self.translation.is_some()
+            || self.romanization.is_some()
+    }
+
+    pub fn with_offset(&self, offset_ms: i64) -> Self {
+        let shift_span = |s: &LyricSpan| LyricSpan {
+            begin_ms: effective_lyric_time_ms(s.begin_ms, offset_ms),
+            end_ms: effective_lyric_time_ms(s.end_ms, offset_ms),
+            text: s.text.clone(),
+        };
+        Self {
+            time_ms: effective_lyric_time_ms(self.time_ms, offset_ms),
+            text: self.text.clone(),
+            end_ms: self
+                .end_ms
+                .map(|end| effective_lyric_time_ms(end, offset_ms)),
+            spans: self.spans.iter().map(shift_span).collect(),
+            bg_text: self.bg_text.clone(),
+            bg_spans: self.bg_spans.iter().map(shift_span).collect(),
+            agent: self.agent.clone(),
+            translation: self.translation.clone(),
+            romanization: self.romanization.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -681,10 +811,38 @@ pub enum Lyrics {
     Synced(Vec<LyricLine>),
 }
 
+impl Lyrics {
+    pub fn has_rich_ttml(&self) -> bool {
+        match self {
+            Self::Synced(lines) => lines.iter().any(LyricLine::is_rich_ttml),
+            _ => false,
+        }
+    }
+
+    pub fn has_word_timings(&self) -> bool {
+        match self {
+            Self::Synced(lines) => lines
+                .iter()
+                .any(|l| !l.spans.is_empty() || !l.bg_spans.is_empty()),
+            _ => false,
+        }
+    }
+
+    pub fn has_sublines(&self) -> bool {
+        match self {
+            Self::Synced(lines) => lines
+                .iter()
+                .any(|l| l.translation.is_some() || l.romanization.is_some()),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum LyricsSource {
     #[default]
     None,
+    SidecarTtml,
     SidecarLrc,
     SidecarTxt,
     Embedded,
@@ -696,6 +854,7 @@ impl LyricsSource {
     pub const fn as_db_str(self) -> &'static str {
         match self {
             Self::None => "",
+            Self::SidecarTtml => "sidecar_ttml",
             Self::SidecarLrc => "sidecar_lrc",
             Self::SidecarTxt => "sidecar_txt",
             Self::Embedded => "embedded",
@@ -706,6 +865,7 @@ impl LyricsSource {
 
     pub fn from_db_str(raw: &str) -> Self {
         match raw {
+            "sidecar_ttml" => Self::SidecarTtml,
             "sidecar_lrc" => Self::SidecarLrc,
             "sidecar_txt" => Self::SidecarTxt,
             "embedded" => Self::Embedded,
@@ -718,6 +878,7 @@ impl LyricsSource {
     pub const fn label(self) -> &'static str {
         match self {
             Self::None => "",
+            Self::SidecarTtml => "Local .ttml",
             Self::SidecarLrc => "Local .lrc",
             Self::SidecarTxt => "Local .txt",
             Self::Embedded => "Embedded",
@@ -776,6 +937,19 @@ pub fn active_lyric_index(lines: &[LyricLine], position_ms: u64, offset_ms: i64)
         .iter()
         .rposition(|l| effective_lyric_time_ms(l.time_ms, offset_ms) <= position_ms)
         .unwrap_or(0)
+}
+
+/// Returns normalized `0.0..=1.0` playback progress within a `LyricSpan`.
+pub fn span_progress(span: &LyricSpan, position_ms: u64, offset_ms: i64) -> f32 {
+    let begin = effective_lyric_time_ms(span.begin_ms, offset_ms);
+    let end = effective_lyric_time_ms(span.end_ms, offset_ms);
+    if position_ms < begin {
+        0.0
+    } else if end <= begin || position_ms >= end {
+        1.0
+    } else {
+        (position_ms - begin) as f32 / (end - begin) as f32
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1217,6 +1391,14 @@ impl DeviceAudioProfile {
             if self.dsp.bs2b.enabled {
                 parts.push(format!("BS2B ({})", self.dsp.bs2b.preset.label()));
             }
+            if self.dsp.convolver.is_active() {
+                let ir = self
+                    .dsp
+                    .convolver
+                    .display_name()
+                    .unwrap_or_else(|| "IR".to_string());
+                parts.push(format!("Convolver ({ir})"));
+            }
         }
         parts.join(", ")
     }
@@ -1305,23 +1487,51 @@ mod tests {
         assert_eq!(effective_lyric_time_ms(200, -500), 0);
 
         let lines = vec![
-            LyricLine {
-                time_ms: 1_000,
-                text: "One".into(),
-            },
-            LyricLine {
-                time_ms: 2_000,
-                text: "Two".into(),
-            },
-            LyricLine {
-                time_ms: 3_000,
-                text: "Three".into(),
-            },
+            LyricLine::simple(1_000, "One".into()),
+            LyricLine::simple(2_000, "Two".into()),
+            LyricLine::simple(3_000, "Three".into()),
         ];
         assert_eq!(active_lyric_index(&lines, 1_500, 0), 0);
         assert_eq!(active_lyric_index(&lines, 1_500, -600), 1);
         assert_eq!(active_lyric_index(&lines, 2_100, 200), 0);
         assert_eq!(active_lyric_index(&lines, 2_200, 200), 1);
+
+        let rich = LyricLine {
+            time_ms: 1_000,
+            text: "Hello world".into(),
+            end_ms: Some(2_000),
+            spans: vec![
+                LyricSpan {
+                    begin_ms: 1_000,
+                    end_ms: 1_500,
+                    text: "Hello ".into(),
+                },
+                LyricSpan {
+                    begin_ms: 1_500,
+                    end_ms: 2_000,
+                    text: "world".into(),
+                },
+            ],
+            bg_text: Some("(yeah)".into()),
+            bg_spans: vec![LyricSpan {
+                begin_ms: 1_600,
+                end_ms: 2_000,
+                text: "(yeah)".into(),
+            }],
+            agent: Some("v2".into()),
+            translation: Some("Halo dunia".into()),
+            romanization: None,
+        };
+        assert!(rich.is_rich_ttml());
+        let shifted = rich.with_offset(-200);
+        assert_eq!(shifted.time_ms, 800);
+        assert_eq!(shifted.end_ms, Some(1_800));
+        assert_eq!(shifted.spans[0].begin_ms, 800);
+        assert_eq!(shifted.bg_spans[0].end_ms, 1_800);
+
+        assert_eq!(span_progress(&rich.spans[0], 900, 0), 0.0);
+        assert!((span_progress(&rich.spans[0], 1_250, 0) - 0.5).abs() < 1e-4);
+        assert_eq!(span_progress(&rich.spans[0], 1_500, 0), 1.0);
 
         let summary = DacCapabilities {
             shared_sample_rate: Some(48_000),

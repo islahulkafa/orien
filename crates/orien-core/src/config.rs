@@ -1,7 +1,8 @@
 use crate::{
     AlbumSort, ArtistSort, BufferProfile, CoreError, CrossfadeConfig, DeviceAudioProfile,
     DiscordRpcConfig, DitherMode, DspConfig, EqConfig, GlobalHotkeysConfig, OutputMode, RepeatMode,
-    ReplayGainMode, ResamplerProfile, ScrobbleConfig, UpdateCheckConfig, VisualizerStyle,
+    ReplayGainMode, ResamplerProfile, SavedIrProfile, ScrobbleConfig, UpdateCheckConfig,
+    VisualizerStyle,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -91,6 +92,7 @@ pub struct Config {
     pub window_bounds: WindowBoundsConfig,
     pub enable_device_profiles: bool,
     pub device_profiles: BTreeMap<String, DeviceAudioProfile>,
+    pub saved_ir_profiles: Vec<SavedIrProfile>,
 }
 
 impl Default for Config {
@@ -130,6 +132,7 @@ impl Default for Config {
             window_bounds: WindowBoundsConfig::default(),
             enable_device_profiles: true,
             device_profiles: BTreeMap::new(),
+            saved_ir_profiles: Vec::new(),
         }
     }
 }
@@ -225,6 +228,11 @@ mod tests {
         assert!(loaded.update_check.skipped_version.is_none());
         assert!(loaded.enable_device_profiles);
         assert!(loaded.device_profiles.is_empty());
+        assert!(!loaded.dsp.convolver.enabled);
+        assert!(loaded.dsp.convolver.ir_path.is_none());
+        assert!(loaded.dsp.convolver.auto_normalize);
+        assert!((loaded.dsp.convolver.wet_mix - 1.0).abs() < 1e-6);
+        assert!(loaded.saved_ir_profiles.is_empty());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -274,5 +282,26 @@ mod tests {
         assert!(profile.summary().contains("Parametric EQ (HD 650)"));
         assert!(profile.summary().contains("BS2B (C. Moy)"));
         assert_eq!(target.resampler_profile, ResamplerProfile::Reference);
+    }
+
+    #[test]
+    fn convolver_config_and_saved_ir_profiles_round_trip() {
+        let mut cfg = Config::default();
+        cfg.dsp.convolver.enabled = true;
+        cfg.dsp.convolver.ir_path = Some(PathBuf::from("C:/IR/HD650_AutoEQ.wav"));
+        cfg.dsp.convolver.ir_name = Some("HD 650 AutoEQ".to_string());
+        cfg.dsp.convolver.auto_normalize = false;
+        cfg.dsp.convolver.gain_db = -3.5;
+        cfg.dsp.convolver.wet_mix = 0.75;
+        cfg.saved_ir_profiles.push(SavedIrProfile {
+            name: "HD 650 AutoEQ".to_string(),
+            path: PathBuf::from("C:/IR/HD650_AutoEQ.wav"),
+        });
+
+        let raw = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: Config = toml::from_str(&raw).unwrap();
+        assert_eq!(decoded, cfg);
+        assert!(decoded.dsp.has_convolver_active());
+        assert!(decoded.dsp.has_spatial_or_stereo_active());
     }
 }

@@ -425,6 +425,12 @@ impl OrienShell {
                     });
                     return;
                 }
+                "tab" => {
+                    self.state.update(cx, |s, cx| {
+                        s.cycle_palette_filter(mods.shift, cx);
+                    });
+                    return;
+                }
                 "enter" => {
                     self.state.update(cx, |s, cx| {
                         let idx = s.palette_selected_index;

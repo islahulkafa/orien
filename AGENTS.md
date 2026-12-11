@@ -2,10 +2,10 @@
 
 ## Tech Stack & Environment
 
-- Language: Rust (`rust-version = "1.90"`, `edition = "2024"`)
+- Language: Rust (configured in `Cargo.toml`)
 - Build & Package Manager: Cargo workspace (`Cargo.toml`, `Cargo.lock`)
-- UI Framework: GPUI (`gpui`, `gpui_platform` pinned to Zed rev `2593960ff06b1f3e6ad5338b607400621e523d49`)
-- Target OS: Windows 10/11 (MSVC toolchain, WASAPI Exclusive + `cpal` Shared)
+- UI Framework: GPUI (`gpui`, `gpui_platform` pinned in `Cargo.toml`)
+- Target OS: Windows (MSVC toolchain, WASAPI Exclusive + `cpal` Shared)
 - Architecture & Docs: [docs/architecture.md](docs/architecture.md), [docs/configuration.md](docs/configuration.md)
 
 | Path | Role |
@@ -80,12 +80,6 @@ cx.spawn(async move |this, cx| {
 // Bad: Synchronous modal loop or SetWindowPos while App is mutably borrowed in dispatch_event
 if let Some(path) = pick_m3u_import_file() { self.import_m3u_path(path, cx); }
 ```
-
-## Release Cadence
-
-- **Beta releases**: every **2 days** (`X.Y.Z-beta`).
-- **Stable releases**: every **7 days** (weekly, `X.Y.Z`).
-- When unreleased changes exist in `CHANGELOG.md` or the working tree, check recent tag dates (`git for-each-ref --sort=-creatordate --format="%(refname:short) %(creatordate:short)" refs/tags`). If 2+ days have elapsed since the latest beta tag (or 7+ days since the latest stable tag), proactively ask the user whether to prepare and tag the next release.
 
 ## Verification Protocol
 

@@ -4,6 +4,14 @@ All notable changes to Orien are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- TTML Lyrics Support: pure-Rust zero-dependency XML/TTML parser and serializer supporting sidecar `.ttml` discovery, embedded TTML tags, file import, syllable/word karaoke highlights, `ttm:role="x-bg"` background vocals, right-aligned duet agents (`v2`), toggleable `<iTunesMetadata>` and inline translations/romanizations (`Sub` footer toggle), and offset-baked `.ttml` sidecar saving.
+- Spotlight Search Library Redesign: upgraded the `Ctrl+K` Command Palette to a `640px` modal with `32x32` cover/avatar thumbnails, `SegmentedTray` category filters (`All`, `Tracks`, `Albums`, `Artists`) cycled via `Tab` / `Shift+Tab`, inline **Play Next** and **Enqueue** track actions, a clear button, and a keyboard hint footer.
+
+### Fixed & Improved
+- `TextInput` QoL Overhaul: added text selection (`Ctrl+A`, `Shift+Arrows`, click/drag, double-click word, triple-click all), clipboard `Ctrl+C` / `Ctrl+X` / `Ctrl+V` (blocking copy/cut on masked secrets), `Ctrl+Arrows` / `Ctrl+Backspace` / `Ctrl+Delete` word navigation and deletion, `Ctrl+Z` / `Ctrl+Y` undo/redo, horizontal auto-scroll keeping the caret visible, and proper key bubbling for `Up` / `Down` / `Tab` / `Enter` in the Command Palette and modals.
+- Fixed Update Modal freeze and crash on clicking **Download Installer (.exe)**, **Portable (.zip)**, or **GitHub** by offloading `open_url_in_browser` (`ShellExecuteW`) onto `cx.background_executor()`, validating HTTP(S) schemes, and initializing COM on worker threads.
+
 ## [0.0.3-beta] - 2026-12-09
 
 ### Added

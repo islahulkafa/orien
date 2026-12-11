@@ -140,6 +140,27 @@ pub fn render_signal_path_popover(
         "Bypassed".into()
     };
 
+    let convolver_desc: SharedString = if sp.dsp_bypass_all {
+        "Bypassed (Direct)".into()
+    } else if let Some(ref err) = sp.convolver_error {
+        format!("Error ({err})").into()
+    } else if sp.convolver_active {
+        let name = sp.convolver_label.as_deref().unwrap_or("IR");
+        let wet_pct = (sp.convolver_wet_mix.clamp(0.0, 1.0) * 100.0).round() as u32;
+        let resampled_tag = if sp.convolver_resampled {
+            ", Resampled"
+        } else {
+            ""
+        };
+        format!(
+            "{name} ({}ch, {} taps, {wet_pct}% wet{resampled_tag})",
+            sp.convolver_channels, sp.convolver_taps
+        )
+        .into()
+    } else {
+        "Bypassed".into()
+    };
+
     let stereo_desc: SharedString = if sp.dsp_bypass_all {
         "Bypassed (Direct)".into()
     } else {
@@ -155,7 +176,11 @@ pub fn render_signal_path_popover(
     };
 
     let limiter_desc: SharedString = if sp.dsp_bypass_all
-        || (!sp.eq_active && !sp.bs2b_active && !sp.mono_downmix && sp.stereo_balance.abs() < 1e-3)
+        || (!sp.eq_active
+            && !sp.convolver_active
+            && !sp.bs2b_active
+            && !sp.mono_downmix
+            && sp.stereo_balance.abs() < 1e-3)
     {
         "Standby".into()
     } else if sp.limiter_engaged {
@@ -336,6 +361,7 @@ pub fn render_signal_path_popover(
         .child(kv_row("Output Mode", output_mode_desc, sp.exclusive_active))
         .child(kv_row("ReplayGain", rg_desc, false))
         .child(kv_row("Equalizer", eq_desc, sp.eq_active))
+        .child(kv_row("Convolver", convolver_desc, sp.convolver_active))
         .child(kv_row("Crossfeed", bs2b_desc, sp.bs2b_active))
         .child(kv_row(
             "Stereo",

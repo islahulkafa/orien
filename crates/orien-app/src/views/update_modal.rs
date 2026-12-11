@@ -6,6 +6,14 @@ use gpui::{
 use orien_platform::open_url_in_browser;
 use orien_ui::{Button, Icon, Theme};
 
+fn launch_url(url: String, cx: &mut App) {
+    cx.background_executor()
+        .spawn(async move {
+            let _ = open_url_in_browser(&url);
+        })
+        .detach();
+}
+
 pub fn render_update_modal(
     state: &AppState,
     entity: &Entity<AppState>,
@@ -161,21 +169,21 @@ pub fn render_update_modal(
                                     el.child(
                                         Button::new("upd-dl-exe", "Download Installer (.exe)")
                                             .primary(true)
-                                            .on_click(move |_, _, _| {
-                                                let _ = open_url_in_browser(&url);
+                                            .on_click(move |_, _, cx| {
+                                                launch_url(url.clone(), cx);
                                             }),
                                     )
                                 })
                                 .when_some(portable_url, |el, url| {
                                     el.child(Button::new("upd-dl-zip", "Portable (.zip)").on_click(
-                                        move |_, _, _| {
-                                            let _ = open_url_in_browser(&url);
+                                        move |_, _, cx| {
+                                            launch_url(url.clone(), cx);
                                         },
                                     ))
                                 })
                                 .child(Button::new("upd-open-gh", "GitHub").on_click(
-                                    move |_, _, _| {
-                                        let _ = open_url_in_browser(&html_url);
+                                    move |_, _, cx| {
+                                        launch_url(html_url.clone(), cx);
                                     },
                                 )),
                         )

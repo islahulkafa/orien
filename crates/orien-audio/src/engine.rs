@@ -1,5 +1,6 @@
 use crate::AudioError;
 use crate::bs2b::Bs2bStage;
+use crate::convolver::{ConvolverMetadata, ConvolverStage};
 use crate::crossfade::{CrossfadeMixer, should_crossfade};
 use crate::decoder::SymphoniaDecoder;
 use crate::dsp::{DspStage, ReplayGainStage, StereoStage};
@@ -127,7 +128,7 @@ impl AudioEngine {
                 crossfade_duration_secs: crossfade_config.duration_secs,
                 ..Default::default()
             };
-            apply_dsp_to_signal_path(&mut sp, &eq_config, &dsp_config);
+            apply_dsp_to_signal_path(&mut sp, &eq_config, &dsp_config, None);
             sp
         };
         let signal_path = Arc::new(std::sync::RwLock::new(initial_signal_path));
@@ -639,7 +640,12 @@ fn run_audio_thread(
                             resampler_profile,
                         );
                     } else if let Ok(mut sp) = signal_path.write() {
-                        apply_dsp_to_signal_path(&mut sp, &dsp_chain.eq_cfg, &dsp_chain.dsp_cfg);
+                        apply_dsp_to_signal_path(
+                            &mut sp,
+                            &dsp_chain.eq_cfg,
+                            &dsp_chain.dsp_cfg,
+                            Some(dsp_chain.convolver.metadata()),
+                        );
                     }
                 }
                 AudioCommand::SetDsp(cfg) => {
@@ -661,7 +667,12 @@ fn run_audio_thread(
                             resampler_profile,
                         );
                     } else if let Ok(mut sp) = signal_path.write() {
-                        apply_dsp_to_signal_path(&mut sp, &dsp_chain.eq_cfg, &dsp_chain.dsp_cfg);
+                        apply_dsp_to_signal_path(
+                            &mut sp,
+                            &dsp_chain.eq_cfg,
+                            &dsp_chain.dsp_cfg,
+                            Some(dsp_chain.convolver.metadata()),
+                        );
                     }
                 }
                 AudioCommand::SetDitherMode(mode) => {
@@ -916,6 +927,7 @@ fn run_audio_thread(
                                 &mut sp,
                                 &dsp_chain.eq_cfg,
                                 &dsp_chain.dsp_cfg,
+                                Some(dsp_chain.convolver.metadata()),
                             );
                         }
                         continue;
@@ -1055,7 +1067,12 @@ fn run_audio_thread(
                         sp.dither_mode = dither_mode;
                         sp.buffer_profile = buffer_profile;
                         sp.resampler_profile = resampler_profile;
-                        apply_dsp_to_signal_path(&mut sp, &dsp_chain.eq_cfg, &dsp_chain.dsp_cfg);
+                        apply_dsp_to_signal_path(
+                            &mut sp,
+                            &dsp_chain.eq_cfg,
+                            &dsp_chain.dsp_cfg,
+                            Some(dsp_chain.convolver.metadata()),
+                        );
                     }
                 }
                 AudioCommand::SeekMs(mut ms) => {
@@ -1981,6 +1998,7 @@ fn wait_for_ring_flush(telemetry: &AtomicTelemetry) {
 struct DspChain {
     graphic_eq: GraphicEqStage,
     parametric_eq: ParametricEqStage,
+    convolver: ConvolverStage,
     bs2b: Bs2bStage,
     stereo: StereoStage,
     limiter: SoftLimiterStage,
@@ -1992,11 +2010,14 @@ impl DspChain {
     fn new(eq_cfg: EqConfig, dsp_cfg: DspConfig) -> Self {
         let graphic_eq = GraphicEqStage::from_config(&eq_cfg);
         let parametric_eq = ParametricEqStage::from_config(&eq_cfg);
+        let mut convolver = ConvolverStage::new(44_100, 2);
+        convolver.set_config(&dsp_cfg.convolver);
         let bs2b = Bs2bStage::from_config(&dsp_cfg.bs2b);
         let stereo = StereoStage::from_params(dsp_cfg.mono_downmix, dsp_cfg.balance);
         Self {
             graphic_eq,
             parametric_eq,
+            convolver,
             bs2b,
             stereo,
             limiter: SoftLimiterStage::default(),
@@ -2016,6 +2037,7 @@ impl DspChain {
 
     fn update_dsp(&mut self, cfg: DspConfig, telemetry: &AtomicTelemetry) {
         self.dsp_cfg = cfg;
+        self.convolver.set_config(&self.dsp_cfg.convolver);
         self.bs2b.update_config(&self.dsp_cfg.bs2b);
         self.stereo
             .update(self.dsp_cfg.mono_downmix, self.dsp_cfg.balance);
@@ -2027,6 +2049,7 @@ impl DspChain {
     fn configure(&mut self, sample_rate: u32, channels: u16) {
         self.graphic_eq.configure(sample_rate, channels);
         self.parametric_eq.configure(sample_rate, channels);
+        self.convolver.configure(sample_rate, channels);
         self.bs2b.configure(sample_rate, channels);
         self.stereo.configure(sample_rate, channels);
         self.limiter.configure(sample_rate, channels);
@@ -2035,6 +2058,7 @@ impl DspChain {
     fn reset(&mut self) {
         self.graphic_eq.reset();
         self.parametric_eq.reset();
+        self.convolver.reset();
         self.bs2b.reset();
         self.stereo.reset();
         self.limiter.reset();
@@ -2056,6 +2080,9 @@ impl DspChain {
                     EqMode::Parametric => self.parametric_eq.process(pcm),
                 }
             }
+            if self.dsp_cfg.convolver.is_active() {
+                self.convolver.process(pcm);
+            }
             if !self.dsp_cfg.mono_downmix && self.dsp_cfg.bs2b.enabled {
                 self.bs2b.process(pcm);
             }
@@ -2071,7 +2098,12 @@ impl DspChain {
     }
 }
 
-fn apply_dsp_to_signal_path(sp: &mut SignalPath, eq_config: &EqConfig, dsp_config: &DspConfig) {
+fn apply_dsp_to_signal_path(
+    sp: &mut SignalPath,
+    eq_config: &EqConfig,
+    dsp_config: &DspConfig,
+    convolver_meta: Option<&ConvolverMetadata>,
+) {
     sp.dsp_bypass_all = dsp_config.bypass_all;
     sp.eq_mode = eq_config.mode;
     sp.eq_active = !dsp_config.bypass_all && eq_config.enabled;
@@ -2102,6 +2134,16 @@ fn apply_dsp_to_signal_path(sp: &mut SignalPath, eq_config: &EqConfig, dsp_confi
     } else {
         dsp_config.balance
     };
+    let conv_err = convolver_meta.and_then(|m| m.error.clone());
+    sp.convolver_active =
+        !dsp_config.bypass_all && dsp_config.convolver.is_active() && conv_err.is_none();
+    sp.convolver_label = dsp_config.convolver.display_name();
+    sp.convolver_channels = convolver_meta.map(|m| m.channels).unwrap_or(0);
+    sp.convolver_source_rate = convolver_meta.map(|m| m.source_sample_rate).unwrap_or(0);
+    sp.convolver_taps = convolver_meta.map(|m| m.taps).unwrap_or(0);
+    sp.convolver_resampled = convolver_meta.is_some_and(|m| m.resampled);
+    sp.convolver_wet_mix = dsp_config.convolver.wet_mix;
+    sp.convolver_error = conv_err;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2156,7 +2198,12 @@ fn update_signal_path(
             .replay_gain_peak
             .filter(|&p| p > 0.0)
             .map(|p| -20.0 * p.log10());
-        apply_dsp_to_signal_path(&mut sp, &dsp_chain.eq_cfg, &dsp_chain.dsp_cfg);
+        apply_dsp_to_signal_path(
+            &mut sp,
+            &dsp_chain.eq_cfg,
+            &dsp_chain.dsp_cfg,
+            Some(dsp_chain.convolver.metadata()),
+        );
         sp.crossfade_enabled = crossfade_config.enabled;
         sp.crossfade_duration_secs = crossfade_config.duration_secs;
         sp.dither_mode = dither_mode;
@@ -2185,6 +2232,8 @@ mod tests {
             ..DspConfig::default()
         };
         dsp_cfg.bs2b.enabled = true;
+        dsp_cfg.convolver.enabled = true;
+        dsp_cfg.convolver.ir_path = Some(std::path::PathBuf::from("synthetic.wav"));
 
         let mut chain = DspChain::new(eq_cfg, dsp_cfg);
         chain.configure(48_000, 2);
